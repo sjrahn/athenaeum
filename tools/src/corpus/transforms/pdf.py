@@ -62,9 +62,7 @@ def _page_number(value: str | None, page_count: int) -> int:
 def _reader(ref: PdfPageRef):
     if ref.path is None:
         raise ValueError("page text introspection needs the source artifact path")
-    from pypdf import PdfReader
-
-    return PdfReader(str(ref.path))
+    return pdf_introspect.open_reader(ref.path)
 
 
 def _no_value(value: str | None, name: str) -> None:
@@ -212,9 +210,7 @@ def doc_probe(pdf: Any, value: str | None, ctx: RenderContext) -> str:
     path = ctx.get("artifact_path")
     if path is None:
         raise ValueError("probe needs the source artifact path")
-    from pypdf import PdfReader
-
-    data = pdf_introspect.probe_document(PdfReader(str(path)), pdf)
+    data = pdf_introspect.probe_document(pdf_introspect.open_reader(path), pdf)
     return json.dumps(data, ensure_ascii=False, indent=2)
 
 

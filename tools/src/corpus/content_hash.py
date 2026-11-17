@@ -33,14 +33,15 @@ from typing import Any
 import blake3 as _blake3
 from bs4 import BeautifulSoup
 from PIL import Image
-from pypdf import PdfReader
+
+from corpus import pdf_introspect
 
 
 def _canonicalize_pdf(path: Path, *, content_selector: str | list[str] | None = None) -> str:
     """blake3-canonical-pdf — concatenate per-page extracted text, blake3 the result.
     Drops /Info dates and producer strings by construction (they're not in the
     extracted text). `content_selector` is an HTML-only concept and ignored here."""
-    reader = PdfReader(str(path))
+    reader = pdf_introspect.open_reader(path)
     chunks: list[str] = []
     for page in reader.pages:
         try:

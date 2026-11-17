@@ -37,6 +37,44 @@ SCANNED_COVERAGE = 0.9
 GEOMETRY_ENGINE_VERSION = "pdf-geometry@2"
 
 
+# ---------- opening ---------- #
+
+
+def open_reader(path: Any) -> PdfReader:
+    """A pypdf reader over the PDF at `path` — every pypdf open in the tooling goes through
+    here, so the drafter's body, the canonical hash and `page=<N>&text` read one text layer.
+
+    pypdf refuses some files pdfium opens (a `startxref N%%EOF` trailer on one line, a
+    damaged xref pdfium rebuilds). For those only, pdfium re-serializes the document in
+    memory and pypdf reads that copy: the same objects and content streams, so the text
+    pypdf extracts is the document's own, not a second extractor's. A file pypdf opens is
+    never re-saved — its text and canonical hash are exactly what they were. When pdfium
+    cannot open it either, pypdf's original error propagates."""
+    try:
+        reader = PdfReader(str(path))
+        len(reader.pages)  # some files construct and only fail on the page tree
+        return reader
+    except Exception as exc:
+        original = exc
+    try:
+        import io
+
+        import pypdfium2 as pdfium
+
+        doc = pdfium.PdfDocument(str(path))
+        try:
+            buf = io.BytesIO()
+            doc.save(buf)
+        finally:
+            doc.close()
+        reader = PdfReader(io.BytesIO(buf.getvalue()))
+        len(reader.pages)
+    except Exception:
+        raise original from None
+    log.debug("pypdf could not open %s (%s); read via a pdfium re-save", path, original)
+    return reader
+
+
 # ---------- /Info metadata ---------- #
 
 

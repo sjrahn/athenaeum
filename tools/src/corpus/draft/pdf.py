@@ -96,7 +96,7 @@ def draft(
     fingerprint: bool | str | list[str] = False,
 ) -> DrafterResult:
     try:
-        reader = PdfReader(str(pdf_path))
+        reader = pdf_introspect.open_reader(pdf_path)
         page_count = len(reader.pages)
     except Exception as exc:
         return _unparseable(pdf_path, exc)
@@ -153,10 +153,10 @@ _DETECTOR = touches.script_identifier("draft.application/application_pdf")
 
 
 def _unparseable(pdf_path: Path, exc: Exception) -> DrafterResult:
-    """A file pypdf cannot open (a malformed trailer, a truncated xref): no text layer the
-    drafter, the canonical hash or a `page=<N>&text` citation can reach, so no body — a
-    blocking `partial-content` issue says so, and the sweep it is part of carries on.
-    `page_count` still comes from pdfium when pdfium can open what pypdf cannot."""
+    """A file neither pypdf nor pdfium's re-save can make readable (`open_reader`): no text
+    layer the drafter, the canonical hash or a `page=<N>&text` citation can reach, so no
+    body — a blocking `partial-content` issue says so, and the sweep carries on.
+    `page_count` still comes from pdfium if pdfium opens it but cannot re-save it."""
     fields: dict[str, Any] = {}
     try:
         doc = pdfium.PdfDocument(str(pdf_path))
