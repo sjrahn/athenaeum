@@ -95,8 +95,11 @@ def draft(
     canonical_algo: str | None = None,
     fingerprint: bool | str | list[str] = False,
 ) -> DrafterResult:
-    reader = PdfReader(str(pdf_path))
-    page_count = len(reader.pages)
+    try:
+        reader = PdfReader(str(pdf_path))
+        page_count = len(reader.pages)
+    except Exception as exc:
+        return _unparseable(pdf_path, exc)
 
     fields: dict[str, Any] = {"page_count": page_count, **pdf_introspect.document_info(reader)}
     text_algos = algos_for_atom("text", fingerprint)
@@ -147,6 +150,31 @@ def draft(
 
 
 _DETECTOR = touches.script_identifier("draft.application/application_pdf")
+
+
+def _unparseable(pdf_path: Path, exc: Exception) -> DrafterResult:
+    """A file pypdf cannot open (a malformed trailer, a truncated xref): no text layer the
+    drafter, the canonical hash or a `page=<N>&text` citation can reach, so no body — a
+    blocking `partial-content` issue says so, and the sweep it is part of carries on.
+    `page_count` still comes from pdfium when pdfium can open what pypdf cannot."""
+    fields: dict[str, Any] = {}
+    try:
+        doc = pdfium.PdfDocument(str(pdf_path))
+        try:
+            fields["page_count"] = len(doc)
+        finally:
+            doc.close()
+    except Exception:
+        pass
+    log.debug("pypdf cannot parse %s: %s", pdf_path, exc)
+    return {
+        "fields": fields,
+        "embeds": [],
+        "issues": [{
+            "id": "partial-content", "subtype": None, "severity": "blocking",
+            "detector": _DETECTOR, "fields": {},
+        }],
+    }
 
 #: Annotation subtypes that draw content over the page the text layer does not hold: typed
 #: text, opaque shapes that can hide what lies beneath, stamps, ink, redactions, and a

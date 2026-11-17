@@ -55,6 +55,18 @@ def info_date(value: Any) -> str:
     return info_str(value)
 
 
+def _info_date_field(info: Any, attr: str) -> str:
+    """`/CreationDate` or `/ModDate` as ISO-8601, or "" when the value is not a PDF date
+    (`D:YYYYMMDDhhmmss…`). Producers write free-form strings there ("28/4/2006 18:21:40");
+    the schema field is an ISO-8601 timestamp and a day/month order cannot be told from
+    the string, so an unparseable date is dropped rather than guessed — never fatal."""
+    try:
+        return info_date(getattr(info, attr))
+    except Exception as e:
+        log.debug("PDF /Info %s unparseable, dropped: %s", attr, e)
+        return ""
+
+
 def document_info(reader: PdfReader) -> dict[str, Any]:
     """The `/Info`-derived frontmatter fields (no `page_count`). Drafter + probe share."""
     out: dict[str, Any] = {}
@@ -67,9 +79,9 @@ def document_info(reader: PdfReader) -> dict[str, Any]:
         out["author"] = v
     if v := info_str(info.producer):
         out["producer"] = v
-    if v := info_date(info.creation_date):
+    if v := _info_date_field(info, "creation_date"):
         out["creation_date"] = v
-    if v := info_date(info.modification_date):
+    if v := _info_date_field(info, "modification_date"):
         out["modification_date"] = v
     return out
 
