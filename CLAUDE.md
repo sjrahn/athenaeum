@@ -20,7 +20,7 @@ migration story, together (Part I §8). Normative spec changes are owner-gated.
 
 - `spec/` — the four parts + CHANGELOG.
 - `tools/` — the `athenaeum` Python distribution: the `ath` and `corpus` CLIs
-  (`uv tool install --editable tools/` puts them on PATH). Templates a new
+  (`tools/install.sh` puts them on PATH at the lock's versions). Templates a new
   instance is scaffolded from (`ath init`) live at `tools/src/ath/templates/`
   — agent definitions included: edit them THERE; instances hold copies.
 - `scanner/` — the residence scanner (Bun/TypeScript): host-side manifest

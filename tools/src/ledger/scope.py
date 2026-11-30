@@ -128,9 +128,10 @@ def _nested_repeat(items, *, under_repeat: bool = False) -> bool:
         elif name == "SUBPATTERN":
             if _nested_repeat(av[3], under_repeat=under_repeat):
                 return True
-        elif name == "BRANCH":
-            if any(_nested_repeat(branch, under_repeat=under_repeat) for branch in av[1]):
-                return True
+        elif name == "BRANCH" and any(
+            _nested_repeat(branch, under_repeat=under_repeat) for branch in av[1]
+        ):
+            return True
     return False
 
 

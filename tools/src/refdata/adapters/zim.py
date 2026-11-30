@@ -126,7 +126,7 @@ def search_entries(
 
 def _suggest_paths(archive: Any, query: str, limit: int) -> Any:
     assert _SuggestionSearcher is not None, "zim adapter unavailable — check available() first"
-    return _SuggestionSearcher(archive).suggest(query).getResults(0, limit)
+    return _SuggestionSearcher(archive).suggest(query).get_results(0, limit)
 
 
 def _fulltext_paths(archive: Any, query: str, limit: int) -> Any:
@@ -134,11 +134,13 @@ def _fulltext_paths(archive: Any, query: str, limit: int) -> Any:
         "zim adapter unavailable — check available() first"
     )
     search = _Searcher(archive).search(_Query().set_query(query))
-    return search.getResults(0, limit)
+    # a full-text result is an object carrying its entry's path (libzim 4); a title
+    # suggestion above is the path itself
+    return [result.path for result in search.get_results(0, limit)]
 
 
 def _dedupe_paths(paths: Any) -> list[str]:
-    """`getResults` yields entry paths in relevance order; de-duplicate while
+    """`get_results` yields entry paths in relevance order; de-duplicate while
     preserving that order (belt-and-braces — libzim's own result sets are not
     documented to guarantee uniqueness)."""
     seen: set[str] = set()

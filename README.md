@@ -47,7 +47,7 @@ carries current law only.
 pipeline, resolution, linting, views) CLIs:
 
 ```bash
-uv tool install --editable "tools[capture,media,fingerprint]"
+tools/install.sh       # ath and corpus on PATH, at the versions tools/uv.lock names
 ath init <path>        # scaffold a new instance
 ```
 

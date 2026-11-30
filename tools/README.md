@@ -21,11 +21,19 @@ distribution itself carries no consumer tooling (v15).
 ## Install
 
 Both CLIs come from ONE uv tool install of this directory (editable, so a
-`src/` edit is live in the installed CLIs without reinstalling):
+`src/` edit is live in the installed CLIs without reinstalling), made by
+`install.sh` at the versions `uv.lock` names:
 
 ```bash
-uv tool install --reinstall --editable "tools[capture,media,fingerprint]" --with cryptography
+tools/install.sh                            # extras: capture,media,fingerprint,crypto
+tools/install.sh capture,media,office,zim   # or a chosen set
 ```
+
+A bare `uv tool install` does not read `uv.lock`: it resolves whatever is newest
+that day, so hosts drift apart by install date and run versions the suite never
+ran. `install.sh` exports the lock as constraints and installs against them. The
+interpreter is Python 3.14 (`requires-python` holds it there: a dependency has no
+wheel for a later one yet).
 
 Consuming repos never vendor or path-depend on this package — the CLIs
 auto-discover the corpus root / instance config by cwd ($ATHENAEUM_ROOT overrides).
@@ -33,7 +41,7 @@ auto-discover the corpus root / instance config by cwd ($ATHENAEUM_ROOT override
 The editable install makes `src/` edits live, but NOT dependency changes: when an
 extra gains a package (v41 added `pillow-heif` to `media` — without it a HEIC
 member cannot be decoded and `reattest` skips the record), every deployment
-re-runs the `uv tool install --reinstall …` line above to pick it up.
+re-runs `tools/install.sh` to pick it up.
 
 ## Dev quickstart
 
