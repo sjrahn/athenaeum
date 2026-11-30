@@ -17,12 +17,13 @@ A manifest lives in one directory (`--manifest-dir`, default `<root>/.athenaeum/
 | File | Role |
 |---|---|
 | `state.sqlite` (+ `-wal`/`-shm` sidecars) | The scanner's **private** working state. WAL mode. Remote readers MUST NOT open this — it can be mid-write, and its WAL sidecars are meaningless off the writer. |
-| `manifest.sqlite` | The **published** manifest: a complete, checkpointed copy of `state.sqlite`, unveiled atomically (temp-then-rename) at the end of a successful generation, or later by `--publish` for one recorded with `--no-publish`. **This is the only file readers open.** |
+| `manifest.sqlite` | The **published** manifest: a complete, checkpointed copy of `state.sqlite` in rollback-journal mode, unveiled atomically (temp-then-rename) at the end of a successful generation, or later by `--publish` for one recorded with `--no-publish`. **This is the only file readers open.** |
 | `scan.lock` | Present while a run writes `state.sqlite` (the writer's pid and host). Readers ignore it. |
 
-Both are ordinary SQLite3 database files, single-main-file (no WAL sidecars — `manifest.sqlite`
-is always checkpointed with `PRAGMA wal_checkpoint(TRUNCATE)` before it's copied, so it opens
-cleanly read-only or standalone).
+Both are ordinary SQLite3 database files. `manifest.sqlite` is a single-file database: it is
+checkpointed with `PRAGMA wal_checkpoint(TRUNCATE)` before it's copied and the copy is taken
+out of WAL mode before it is unveiled, so it opens read-only on any host, through a read-only
+mount included, and its reader creates no `-wal`/`-shm` files beside it.
 
 ## The number-encoding rule (this replaces v1's)
 
@@ -221,8 +222,13 @@ identity/path row carries the generation that wrote it.
 1. `PRAGMA wal_checkpoint(TRUNCATE)` on `state.sqlite` — folds the WAL back into the main
    file and truncates it, so the main file alone is a complete, self-contained snapshot.
 2. Copy `state.sqlite`'s bytes to `manifest.sqlite.tmp`.
-3. `fsync` the copy, then `rename` it over `manifest.sqlite` (atomic on the same filesystem).
-4. `fsync` the containing directory (best-effort — tolerated if unsupported).
+3. Mark the copy a rollback-journal database: set its header's two file-format version bytes
+   (offsets 18 and 19) from 2 to 1. A WAL-mode file needs `-wal`/`-shm` sidecars created at
+   open, which a read-only reader cannot always do; a rollback-journal file needs nothing
+   beside it. The published bytes differ from the checkpointed state file's in those two
+   bytes only.
+4. `fsync` the copy, then `rename` it over `manifest.sqlite` (atomic on the same filesystem).
+5. `fsync` the containing directory (best-effort — tolerated if unsupported).
 
 A run that never reaches a successful `genClose` (killed mid-walk, mid-hash, or a scrub that
 finds no corruption but the process dies before close) **publishes nothing** — the previous
@@ -271,6 +277,12 @@ tree is a normal complete generation, not a special case.
 3. Close and publish the compaction's own generation.
 
 ## Changelog
+
+- **Fix** (2026-11-30, scanner 0.5.1) — the published manifest leaves WAL mode. It was a
+  byte copy of the WAL-mode state file, so a reader had to create `-wal`/`-shm` beside it:
+  a read-only open failed on SQLite builds that will not, and on any read-only mount. Schema
+  and `user_version` are unchanged; a manifest published earlier is replaced at the next
+  publish (`--publish` alone republishes without a walk).
 
 - **Informational addition** (2026-11-10, scanner 0.5.0) — targeted runs and the run lock.
   `generations.mode` may be `targeted`: a generation that classified only listed paths (and the

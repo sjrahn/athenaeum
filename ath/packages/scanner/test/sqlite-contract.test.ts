@@ -93,6 +93,11 @@ test("publish: manifest.sqlite absent after an interrupted run, present and comp
     const uv = db.query<{ user_version: bigint }, []>("PRAGMA user_version").get()!;
     expect(Number(uv.user_version)).toBe(SCHEMA_VERSION);
 
+    // a single-file database: not WAL, and reading it leaves nothing beside it
+    expect(db.query<{ journal_mode: string }, []>("PRAGMA journal_mode").get()!.journal_mode).toBe("delete");
+    for (const suffix of [".tmp", "-wal", "-shm", "-journal", ".tmp-wal", ".tmp-shm", ".tmp-journal"])
+      expect(await pathExists(manifestSqlitePath + suffix), suffix).toBe(false);
+
     const tables = db.query<{ name: string }, []>("SELECT name FROM sqlite_master WHERE type='table' ORDER BY name").all();
     expect(tables.map((t) => t.name)).toEqual(["events", "generations", "identities", "meta", "paths"]);
 

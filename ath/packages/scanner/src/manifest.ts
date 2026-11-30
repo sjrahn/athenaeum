@@ -1,6 +1,6 @@
 // The manifest: contract v2. Two SQLite databases under `.athenaeum/`: `state.sqlite` (this
-// class's private working state, WAL mode) and `manifest.sqlite` (a checkpointed copy,
-// unveiled atomically at the end of every successful generation — the only file remote
+// class's private working state, WAL mode) and `manifest.sqlite` (a checkpointed copy in
+// rollback-journal mode, unveiled atomically at the end of every successful generation — the only file remote
 // readers open). Replacing v1's JSONL journal/snapshot — which replayed entirely into two
 // in-memory Maps on every open — with indexed on-disk lookups is the whole point: O(1) JS
 // memory regardless of tree size, so a multi-million-file share root doesn't cost linear
@@ -145,7 +145,7 @@ export class Manifest {
   private readonly updIdentityStat;
   private readonly updIdentityMime;
   // walk_seen is a TEMP TABLE, dropped and recreated by every beginWalk() (it must never leak
-  // into the published manifest.sqlite, which is a byte-for-byte copy of state.sqlite's main
+  // into the published manifest.sqlite, which is a copy of state.sqlite's main
   // file — temp tables live in SQLite's separate temp database, never in the main file, which
   // is exactly why this is implemented as one). Its statements can't be compiled until the
   // table exists, so they're (re)prepared in beginWalk(), not here.
@@ -648,13 +648,26 @@ export class Manifest {
     };
   }
 
-  // ── publish: checkpoint + atomic copy-then-rename ──────────────────────────────────────
+  // ── publish: checkpoint + copy + leave WAL mode + atomic rename ────────────────────────
 
   /**
    * Unveil the current state as the published manifest: WAL-checkpoint (TRUNCATE) so
    * `state.sqlite`'s main file is self-contained, copy its bytes to `manifest.sqlite.tmp`,
-   * fsync, rename over `manifest.sqlite`, fsync the directory (best-effort). Call only after
-   * a successful `genClose` — an interrupted run must never publish partial work.
+   * mark the copy a rollback-journal database, fsync, rename over `manifest.sqlite`, fsync the
+   * directory (best-effort). Call only after a successful `genClose` — an interrupted run
+   * must never publish partial work.
+   *
+   * The copy leaves WAL mode because a WAL-mode file is not a single-file database to its
+   * reader: opening one means creating `-wal`/`-shm` beside it, which a read-only connection
+   * may not do (it depends on the SQLite build) and a read-only mount never can. A
+   * rollback-journal file with no journal opens read-only anywhere, and its reader writes
+   * nothing next to it.
+   *
+   * The journal mode of a database at rest is its header's two file-format version bytes
+   * (offsets 18 and 19: 2 for WAL, 1 for a rollback journal). A checkpointed main file with
+   * nothing in its WAL is already the whole database, so setting those two bytes is the whole
+   * change — done on the bytes, not through a second SQLite connection, so no SQLite build's
+   * sidecar handling is involved in what gets published.
    */
   async publish(): Promise<void> {
     this.db.run("PRAGMA wal_checkpoint(TRUNCATE)");
@@ -662,6 +675,11 @@ export class Manifest {
     await copyFile(this.statePath, tmp);
     const fh = await open(tmp, "r+");
     try {
+      const format = Buffer.alloc(2);
+      await fh.read(format, 0, 2, 18);
+      if (format[0] !== 2 || format[1] !== 2)
+        throw new Error(`${tmp}: expected a WAL-mode database header (file-format bytes 2,2), found ${format[0]},${format[1]}`);
+      await fh.write(Buffer.from([1, 1]), 0, 2, 18);
       await fh.sync();
     } finally {
       await fh.close();
