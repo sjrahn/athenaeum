@@ -31,7 +31,6 @@ from __future__ import annotations
 import argparse
 import base64
 import html
-import mimetypes
 import re
 import shutil
 import sys
@@ -452,7 +451,7 @@ def _resolve_surface(
 def _data_uri(path: Path) -> str | None:
     if path.stat().st_size > _INLINE_CAP:
         return None
-    mime = mimetypes.guess_type(path.name)[0] or "application/octet-stream"
+    mime = mime_mod.guess_type(path.name) or "application/octet-stream"
     return f"data:{mime};base64,{base64.b64encode(path.read_bytes()).decode('ascii')}"
 
 

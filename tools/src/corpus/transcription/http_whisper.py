@@ -24,7 +24,6 @@ from __future__ import annotations
 
 import json
 import logging
-import mimetypes
 import time
 import urllib.error
 import urllib.request
@@ -200,7 +199,9 @@ def _format_timestamp(seconds: float) -> str:
 def _build_multipart(audio_path: Path) -> tuple[bytes, str]:
     """Hand-built multipart/form-data body with a single `file` field."""
     boundary = f"----corpus-whisper-{uuid.uuid4().hex}"
-    content_type, _ = mimetypes.guess_type(audio_path.name)
+    from corpus.mime import guess_type
+
+    content_type = guess_type(audio_path.name)
     content_type = content_type or "application/octet-stream"
     file_bytes = audio_path.read_bytes()
 

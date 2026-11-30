@@ -2,8 +2,6 @@
 
 from __future__ import annotations
 
-import mimetypes
-
 import frontmatter
 import pytest
 
@@ -203,13 +201,11 @@ def test_mime_svg_test_stays_off_non_svg(tmp_path):
     assert mime.detect(xhtml) != "image/svg+xml"
     # Nor a tag that merely starts with the same letters.
     assert mime.sniff_head(b"<svgmap><node/></svgmap>") != "image/svg+xml"
-    # Real troff answers exactly what it answered before: nothing from the bytes, and
-    # whatever the platform's extension table says for a genuine man-page suffix (the
-    # `.1` → `application/x-troff-man` mapping comes from the system's mime.types, not from
-    # Python's built-in table, so the invariant is "unchanged", not a literal type).
+    # Real troff answers exactly what it answered before: nothing from the bytes, and the
+    # tooling's own extension table for a genuine man-page suffix — the same on every host.
     troff = b'.TH FOO 1 "2026-08-10"\n.SH NAME\nfoo \\- do a thing\n'
     assert mime.sniff_head(troff) == "unknown"
-    assert mime.sniff_head(troff, "foo.1") == (mimetypes.guess_type("foo.1")[0] or "unknown")
+    assert mime.sniff_head(troff, "foo.1") == "application/x-troff-man"
 
 
 def test_mime_tiff_and_heif_magic(tmp_path):

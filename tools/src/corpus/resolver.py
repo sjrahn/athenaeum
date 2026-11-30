@@ -1787,9 +1787,9 @@ _MEDIA_MIME_OVERRIDES: dict[str, str] = {
 def _media_mime_for_ext(ext: str) -> str:
     """Best-effort mime for a muxing-contract op's terminal extension (§6.2) — used for the
     sidecar only; identity is the hash, never the extension or the mime."""
-    import mimetypes as _mimetypes
+    from .mime import guess_type
 
-    guessed, _ = _mimetypes.guess_type(f"x.{ext}")
+    guessed = guess_type(f"x.{ext}")
     return guessed or _MEDIA_MIME_OVERRIDES.get(ext, "application/octet-stream")
 
 

@@ -1,7 +1,14 @@
 """Minimal MIME detection.
 
 Strategy: sniff the file's magic bytes for known signatures; otherwise fall back to
-extension via `mimetypes`. Returns `unknown` if both fail.
+the extension, read from a table this module owns (`guess_type`). Returns `unknown` if
+both fail.
+
+The answer never depends on the host. The stdlib's module-level `mimetypes` state loads
+whichever system files the host has (`/etc/mime.types` on one, `/etc/apache2/mime.types`
+on another) and they disagree, so the same name would type differently by host. Every
+lookup by name or by type in the tooling goes through `guess_type` / `guess_extension`
+here, never through the `mimetypes` module's own functions.
 
 Zip-shaped files (xlsx, docx, pptx, epub, jar, raw zip) all share the `PK\\x03\\x04`
 magic. After matching the zip signature we peek inside the central directory for
@@ -16,27 +23,37 @@ import re
 import zipfile
 from pathlib import Path
 
+# The extension table: Python's built-in defaults, then the `mime.types` shipped beside this
+# module, then the registrations below — and nothing read from the host.
+# `MimeTypes(filenames=())` starts from the built-in table alone; the module-level functions
+# would add the host's files on first use. The shipped file is mailcap 2.1.54's, unmodified
+# (sha256 6d89583307fd2941a32039b9d8f392195c6e9a2fc89c681e693a06a714b3a23d): the table the
+# hosts that typed existing records were answering from, so a name types now as it did then.
+# The built-in table belongs to the interpreter's version, which `requires-python` holds.
+_TABLE = mimetypes.MimeTypes(filenames=())
+_TABLE.read(str(Path(__file__).with_name("mime.types")))
+
 # Register newline-delimited JSON so extension-based fallback finds it.
 # JSONL has no canonical magic-byte signature, so detection relies on the
 # `.jsonl` / `.ndjson` filename suffix.
-mimetypes.add_type("application/x-ndjson", ".jsonl")
-mimetypes.add_type("application/x-ndjson", ".ndjson")
+_TABLE.add_type("application/x-ndjson", ".jsonl")
+_TABLE.add_type("application/x-ndjson", ".ndjson")
 # A single RFC822 email message. Detected by header shape (below); the `.eml` suffix names
 # it for the extension fallback (not registered by default on every platform).
-mimetypes.add_type("message/rfc822", ".eml")
+_TABLE.add_type("message/rfc822", ".eml")
 # vCard address-book export. Some platforms' mimetypes map `.vcf` to the legacy
 # `text/x-vcard`; pin it to the RFC 6350 canonical so ingest + the zip member index agree.
-mimetypes.add_type("text/vcard", ".vcf")
-mimetypes.add_type("text/vcard", ".vcard")
+_TABLE.add_type("text/vcard", ".vcf")
+_TABLE.add_type("text/vcard", ".vcard")
 # A camera's `.HIF` still (Sony, Canon) is HEIF with HEVC coding — brand `heix`, the same
 # family `_SIGNATURES` reads as `image/heic`. Some hosts' /etc/mime.types map `hif` to
 # `image/avif`, and a container member's type is extension-first, so without this pin the
 # attested type of the same bytes would depend on which host attested them (R-0060).
-mimetypes.add_type("image/heic", ".hif")
+_TABLE.add_type("image/heic", ".hif")
 # A Sony ARW is TIFF by magic, but its IFD0 is a thumbnail no bundled decoder reads and its
 # picture is undeveloped sensor data — typed apart so the image pipeline never tries
 # (v51; `_TIFF_EXT_REFINEMENTS`). A DNG stays `image/tiff`: its IFD0 IS the rendered picture.
-mimetypes.add_type("image/x-sony-arw", ".arw")
+_TABLE.add_type("image/x-sony-arw", ".arw")
 # The codec-derived leaf mimes a promoted media-stream track carries (spec §2, v32): the
 # raw codec payload, concatenated sample bytes with NO reframing of any kind — no ADTS
 # header, no Annex-B start codes, no corpus-invented framing. A bare payload of any of
@@ -45,11 +62,26 @@ mimetypes.add_type("image/x-sony-arw", ".arw")
 # probe (`corpus.streams.probe_streams`), never from sniffing the payload bytes — these
 # extension registrations exist only for `mime.extension_for`'s cache-file naming and for
 # a standalone file dropped in under one of these extensions.
-mimetypes.add_type("video/h264", ".h264")
-mimetypes.add_type("video/hevc", ".h265")
-mimetypes.add_type("video/av1", ".av1")
-mimetypes.add_type("audio/aac", ".aac")
-mimetypes.add_type("audio/opus", ".opus")
+_TABLE.add_type("video/h264", ".h264")
+_TABLE.add_type("video/hevc", ".h265")
+_TABLE.add_type("video/av1", ".av1")
+_TABLE.add_type("audio/aac", ".aac")
+_TABLE.add_type("audio/opus", ".opus")
+# Core Audio Format has no entry in the shipped table; with bytes in hand `_SIGNATURES`
+# types it, and this gives the bare name the same answer.
+_TABLE.add_type("audio/x-caf", ".caf")
+
+
+def guess_type(name: str) -> str | None:
+    """The media type a file NAME suggests, from the tooling's own table — the same answer
+    on every host. The fallback for bytes with no signature; never the first resort."""
+    return _TABLE.guess_type(name)[0]
+
+
+def guess_extension(mime: str) -> str | None:
+    """The extension (with its dot) the tooling's own table gives a media type, or None."""
+    return _TABLE.guess_extension(mime)
+
 
 # Magic-byte signatures: (offset, prefix_bytes, mime).
 _SIGNATURES: tuple[tuple[int, bytes, str], ...] = (
@@ -88,6 +120,13 @@ _SIGNATURES: tuple[tuple[int, bytes, str], ...] = (
     (4, b"ftypM4V ", "video/mp4"),
     (4, b"ftypdash", "video/mp4"),
     (4, b"ftypqt  ", "video/quicktime"),
+    # AMR speech (voice memos, MMS audio): the file opens with its own name. The wideband
+    # magic is listed first — `#!AMR\n` would otherwise never be reached past `#!AMR-WB\n`,
+    # and a prefix test on the bare `#!AMR` would swallow it.
+    (0, b"#!AMR-WB\n", "audio/AMR-WB"),
+    (0, b"#!AMR\n", "audio/AMR"),
+    # Core Audio Format: a `caff` file header, version 1.
+    (0, b"caff\x00\x01", "audio/x-caf"),
     # WebM and Matroska share an EBML header. Distinguishing them needs a deeper
     # sniff (the DocType element); for v1 we report `video/webm` for both.
     (0, b"\x1aE\xdf\xa3", "video/webm"),
@@ -187,7 +226,7 @@ def detect(path: Path, corpus_root: Path | None = None) -> str:
     if _looks_like_svg(head):
         return "image/svg+xml"
 
-    guessed, _ = mimetypes.guess_type(path.name)
+    guessed = guess_type(path.name)
     if guessed:
         return guessed
     # Last resort before `unknown`: the weak email-header shape (runs after the extension
@@ -222,7 +261,7 @@ def sniff_head(head: bytes, filename: str | None = None) -> str:
     if _looks_like_svg(head):
         return "image/svg+xml"
     if filename:
-        guessed, _ = mimetypes.guess_type(filename)
+        guessed = guess_type(filename)
         if guessed:
             return guessed
     if _looks_like_message(head):
@@ -511,7 +550,7 @@ def extension_for(mime: str, *, fallback: str = "bin") -> str:
         if suffix_ext:
             return suffix_ext
 
-    guessed = mimetypes.guess_extension(mime) or ""
+    guessed = guess_extension(mime) or ""
     return guessed.lstrip(".") or fallback
 
 

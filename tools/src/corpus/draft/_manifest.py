@@ -12,7 +12,6 @@ lives here so both drafters (and the promote/containment streaming path) share o
 from __future__ import annotations
 
 import codecs
-import mimetypes
 from typing import IO, Any
 
 import blake3
@@ -70,7 +69,9 @@ def media_type(rel: str, is_text: bool, head: bytes | None = None) -> str:
     binary is `application/octet-stream`. A binary the extension table doesn't know is
     sniffed by its magic bytes (`head`) before falling back — a camera-RAW `.DNG` is TIFF
     (`image/tiff`), which the platform extension table has no entry for."""
-    guessed = mimetypes.guess_type(rel)[0]
+    from corpus.mime import guess_type
+
+    guessed = guess_type(rel)
     if is_text:
         return guessed or "text/plain"
     if guessed:

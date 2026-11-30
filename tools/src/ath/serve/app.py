@@ -15,7 +15,6 @@ from __future__ import annotations
 
 import hmac
 import json
-import mimetypes
 import subprocess
 from collections.abc import Mapping
 from dataclasses import dataclass
@@ -34,6 +33,7 @@ from ath.serve._project import (
     visible_evidence_uris,
     visible_roster_uris,
 )
+from corpus.mime import guess_type as _guess_type
 from ledger import demands as demands_mod
 from ledger import tenancy as tenancy_mod
 from ledger import values as values_mod
@@ -679,7 +679,7 @@ def resolve_corpus(
         # above.
         raise HTTPException(404, "not found") from e
 
-    media_type = mimetypes.guess_type(str(out_path))[0] or "application/octet-stream"
+    media_type = _guess_type(str(out_path)) or "application/octet-stream"
     return FileResponse(
         out_path, media_type=media_type,
         headers={
