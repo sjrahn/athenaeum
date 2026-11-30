@@ -56,6 +56,30 @@ uv run --no-sync ruff check src tests     # expect clean
 #   fingerprint (imagehash/pyacoustid/simhash)  tokens  azure  s3
 ```
 
+## Platform differences
+
+The tooling aims to answer the same on every host. One place it does not:
+
+- **A drafted PDF band's `bbox` differs by platform in the fourth decimal.** The PDF
+  drafter takes a content band's edges from pdfium's glyph boxes, and pdfium on macOS
+  arm64 and on Linux x86-64 places them a few ten-thousandths of the page apart on the
+  same file (observed: `page=1&bbox=0,0.0992,1,0.0831` on Linux,
+  `page=1&bbox=0,0.0991,1,0.083` on macOS; the largest difference seen is 0.0003).
+  Accepted as it is. What it means in use:
+  - Records drafted on one platform read, resolve and verify on the other: a region
+    anchor is matched by overlap, not by its characters.
+  - Anything that derives addresses again on the other platform — `corpus reattest`, a
+    fresh draft or normalize of a PDF that already has stored `page=N&bbox=…` addresses —
+    writes them a few ten-thousandths off. The diff is noise, and a stored address no
+    longer equals the anchors citing it character for character, though they still
+    overlap. Re-derive a PDF's addresses on the platform that drafted it where that
+    matters.
+  - `tests/test_drafters.py` holds a drafted band to a thousandth for this reason.
+
+Media types are not such a place: a type comes from the bytes, or from the tooling's
+own extension table (`corpus/mime.py`, the `mime.types` beside it), never from the
+host's.
+
 ## Layout
 
 ```

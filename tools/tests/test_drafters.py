@@ -292,13 +292,24 @@ def test_pdf_drafter_outline_marks_precede_content_and_dedupe_same_page(tmp_path
         drafter, outlined, corpus_root=None, record_id="b" * 64, record_metadata={}
     )
     assert result.get("fields", {})["page_count"] == 3
-    assert [(b.atom, b.address) for b in blocks] == [
-        ("structural", "page=1"),
-        ("text", "page=1&bbox=0,0.0992,1,0.0831"),
-        ("text", "page=2&bbox=0,0.1046,1,0.0146"),
-        ("structural", "page=3"),
-        ("text", "page=3&bbox=0,0.1046,1,0.0146"),
+    # A drafted band's edges come from pdfium's glyph boxes, and those differ by a few
+    # ten-thousandths of the page between platforms (README, "Platform differences"): the
+    # atoms, pages and order are exact, a band's four numbers are held to a thousandth.
+    expected = [
+        ("structural", "page=1", None),
+        ("text", "page=1", (0, 0.0992, 1, 0.0831)),
+        ("text", "page=2", (0, 0.1046, 1, 0.0146)),
+        ("structural", "page=3", None),
+        ("text", "page=3", (0, 0.1046, 1, 0.0146)),
     ]
+    assert len(blocks) == len(expected)
+    for block, (atom, page, bbox) in zip(blocks, expected, strict=True):
+        got_page, _, got_bbox = block.address.partition("&bbox=")
+        assert (block.atom, got_page) == (atom, page)
+        if bbox is None:
+            assert got_bbox == ""
+        else:
+            assert [float(n) for n in got_bbox.split(",")] == pytest.approx(bbox, abs=0.001)
     intro_mark, page1_text, _page2_text, concl_mark, page3_text = blocks
     assert intro_mark.level == 1 and intro_mark.body == "Introduction"
     assert concl_mark.level == 1 and concl_mark.body == "Conclusion"  # "Redux" dropped
