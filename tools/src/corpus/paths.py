@@ -26,6 +26,9 @@ SHARD_LEN = 2
 # other way — the same rule `corpus.assets` follows for the manifest filename).
 ROOT_ENV = "ATHENAEUM_ROOT"
 CORPUS_DIRNAME = "corpus"
+#: The instance config's file name (`ath.manifest.MANIFEST_NAME`; named here too because
+#: `corpus` does not import `ath`).
+INSTANCE_MANIFEST = "athenaeum.yaml"
 
 # Minimum hex prefix accepted as a short-hash record reference. Four hex chars give
 # 16^4 = 65,536 distinct prefixes — collisions in a corpus of a few thousand records
@@ -42,7 +45,9 @@ def is_corpus_root(path: Path) -> bool:
 def find_corpus_root(start: Path | None = None) -> Path:
     """The corpus root: `$ATHENAEUM_ROOT/corpus` when the variable is set and no
     `start` is given, else walk upward from `start` (default: cwd) until a directory
-    containing both `records/` and `schema/` is found.
+    containing both `records/` and `schema/` is found — or an instance root (its
+    `athenaeum.yaml`) with such a `corpus/` under it, so the walk answers from the
+    instance root and from anywhere in the instance, as `ath`'s does.
 
     An `$ATHENAEUM_ROOT` that names no corpus is a loud `FileNotFoundError`, never a
     silent fall-through to the walk — the operator said where the instance is."""
@@ -58,7 +63,15 @@ def find_corpus_root(start: Path | None = None) -> Path:
     for candidate in [here, *here.parents]:
         if is_corpus_root(candidate):
             return candidate
-    raise FileNotFoundError(f"No corpus root found above {here} (looking for records/ + schema/)")
+        # The instance root itself, or a sibling of `corpus/` under it (the ledger, a
+        # runbook folder): the corpus is the instance's, one step down — the same instance
+        # `ath` finds from here by its `athenaeum.yaml`.
+        if (candidate / INSTANCE_MANIFEST).is_file() and is_corpus_root(candidate / CORPUS_DIRNAME):
+            return candidate / CORPUS_DIRNAME
+    raise FileNotFoundError(
+        f"No corpus root found at or above {here} (looking for records/ + schema/, "
+        f"or an instance's {INSTANCE_MANIFEST} with a {CORPUS_DIRNAME}/ under it)"
+    )
 
 
 def shard(record_id: str) -> str:

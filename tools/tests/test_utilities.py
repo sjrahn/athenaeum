@@ -46,6 +46,23 @@ def _instance(root):
     return corpus
 
 
+def test_find_corpus_root_from_the_instance_root_and_beside_the_corpus(tmp_path, monkeypatch):
+    """The walk finds the instance's corpus from the instance root and from a sibling of
+    `corpus/` under it — wherever `ath` finds the instance."""
+    monkeypatch.delenv(paths.ROOT_ENV, raising=False)
+    corpus = _instance(tmp_path / "inst")
+    beside = tmp_path / "inst" / "ledger" / "facts"
+    beside.mkdir(parents=True)
+    assert paths.find_corpus_root(tmp_path / "inst") == corpus.resolve()
+    assert paths.find_corpus_root(beside) == corpus.resolve()
+    # a folder that merely holds a `corpus/` is no instance: the manifest is what says so
+    loose = tmp_path / "loose"
+    (loose / "corpus" / "records").mkdir(parents=True)
+    (loose / "corpus" / "schema").mkdir()
+    with pytest.raises(FileNotFoundError):
+        paths.find_corpus_root(loose)
+
+
 def test_find_corpus_root_honours_athenaeum_root(tmp_path, monkeypatch):
     corpus = _instance(tmp_path / "inst")
     elsewhere = tmp_path / "elsewhere"
