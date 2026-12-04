@@ -68,7 +68,8 @@ const SCOPE_FIXED = new Set(["form", "at", "scopes", ...ASPECTS]);
 
 const KEYWORD = /^(true|false|yes|no|on|off|y|n|null|~)$/i;
 
-/** Whether a string may be written plain: in block context, or (`flow`) inside `[…]` / `{…}`. */
+/** Whether a string may be written plain: in block context, or (`flow`) inside `[…]` / `{…}`, where a YAML 1.1 reader
+ * also ends a plain scalar at `?`. */
 export function plainOk(v: string, flow: boolean): boolean {
   return (
     /^[A-Za-z]/.test(v) &&
@@ -77,7 +78,7 @@ export function plainOk(v: string, flow: boolean): boolean {
     !/: | #|:$/.test(v) &&
     !/\s$/.test(v) &&
     !KEYWORD.test(v) &&
-    !(flow && /[,[\]{}]/.test(v))
+    !(flow && /[,?[\]{}]/.test(v))
   );
 }
 

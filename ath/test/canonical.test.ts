@@ -146,6 +146,11 @@ describe("a record (§8.2)", () => {
     ])
       expect(plainOk(v, false), v).toBe(false);
     expect(plainOk("bytes=1,2", true)).toBe(false);
+    expect(plainOk("https://x.example/a?A=L&COL=1", false)).toBe(true);
+    expect(plainOk("https://x.example/a?A=L&COL=1", true)).toBe(false);
+    expect(emitRecord({ intrinsics: {}, origins: [{ source: { uri: "https://x.example/a?A=L&COL=1" } }] })).toContain(
+      '{source: {uri: "https://x.example/a?A=L&COL=1"}}',
+    );
     const tricky = {
       intrinsics: { a: "2026-01-12", b: "on", c: " lead", d: "two\nlines", e: "Page # of #", f: "x\r\ny", g: 1.5, h: true, i: null },
     };
