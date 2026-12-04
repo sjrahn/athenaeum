@@ -43,7 +43,12 @@ export function resolver(
   ctx: KitCtx,
   inst: Instance,
   index: CustodyIndex,
-): { deps: ResolveDeps; resolve: (hash: string, tree?: Tree, avoid?: string) => Promise<Resolved>; sites: Site[] } {
+): {
+  deps: ResolveDeps;
+  resolve: (hash: string, tree?: Tree, avoid?: string) => Promise<Resolved>;
+  locate: (hash: string, tree: Tree, avoid?: string) => string | null;
+  sites: Site[];
+} {
   const containers = containersIndex(inst);
   const { sites } = openSites(ctx, inst, index);
   const rank = (s: Site) => (s.decl.role === "observed" ? 1 : 0);
@@ -54,6 +59,18 @@ export function resolver(
       .map((s) => readable(s, index))
       .filter((r): r is Readable => r !== null);
   const before = routes(sites.filter((s) => own.has(s.decl.instance)));
+  // the same routes in the same order, as files on this host: a store's own copy where the index believes it holds one
+  const fileRoutes = [...order(sites.filter((s) => own.has(s.decl.instance))), ...order(sites.filter((s) => !own.has(s.decl.instance)))];
+  const locate = (h: string, tree: Tree, avoid?: string): string | null => {
+    for (const s of fileRoutes) {
+      if (s.decl.id === avoid || !s.driver?.pathOf) continue;
+      const always = s.decl.tags.includes("local") || s.decl.role === "observed";
+      if (!always && !index.copies(h).some((c) => c.store === s.decl.id && c.state !== "missing")) continue;
+      const p = s.driver.pathOf(tree, h);
+      if (p) return p;
+    }
+    return null;
+  };
   const later = routes(sites.filter((s) => !own.has(s.decl.instance)));
   const deps: ResolveDeps = {
     stores: before,
@@ -70,6 +87,7 @@ export function resolver(
   return {
     deps,
     sites,
+    locate,
     resolve: (h, tree = "artifacts", avoid) =>
       resolveHash(
         h,

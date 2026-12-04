@@ -4,6 +4,7 @@
 // sheds only copies whose policies hold without them, the remaining copies re-hashed at that moment. No other store
 // loses a copy here: that is `custody remove`, one copy at a time (§9.7). Each transfer lands whole or not at all, so
 // an interrupted run is resumed by planning again. A store this host cannot reach is skipped (§18.7.2).
+import { statSync } from "node:fs";
 import { AthError } from "@ath/kit/errors.ts";
 import { blake3Hex } from "@ath/kit/hash.ts";
 import type { Driver, Present } from "./drivers.ts";
@@ -186,6 +187,9 @@ export interface PerformDeps {
   policies: readonly Policy[];
   /** Verified bytes through the cheapest route, never from the store named. */
   fetch(hash: string, tree: Tree, avoid?: string): Promise<Uint8Array>;
+  /** A file on this host holding the bytes, through the cheapest route that keeps one, never in the store named; null
+   * when no route keeps it as a file here. A copy made from it is never held whole. */
+  locate?(hash: string, tree: Tree, avoid?: string): string | null;
   /** The holding as the index now believes it. */
   holding(hash: string, tree: Tree): Holding;
   now(): Date;
@@ -198,6 +202,23 @@ async function hashWhereHeld(d: Driver, tree: Tree, held: string): Promise<{ ok:
   if (d.verify) return d.verify(tree, held);
   const b = await d.get(tree, held);
   return b === null ? null : { ok: (await blake3Hex(b)) === held, size: b.length };
+}
+
+/** Place a copy on a store: from a file on this host where a route keeps one and the driver takes a file — a clone where
+ * the filesystem makes one, else streamed — else, or when that file proves not to be its hash, from bytes resolved and
+ * verified through every route. Returns the size placed. */
+async function place(driver: Driver, tree: Tree, hash: string, deps: PerformDeps, avoid?: string): Promise<number> {
+  const src = driver.putFile ? (deps.locate?.(hash, tree, avoid) ?? null) : null;
+  if (src && driver.putFile)
+    try {
+      await driver.putFile(tree, hash, src);
+      return statSync(src).size;
+    } catch {
+      // the file the cheapest route keeps did not verify: resolution tries every route, verifying each
+    }
+  const bytes = await deps.fetch(hash, tree, avoid);
+  await driver.put(tree, hash, bytes);
+  return bytes.length;
 }
 
 /** Hash what a store keeps for a copy and record the outcome; true when it verifies. A corrupt local copy is removed
@@ -220,14 +241,13 @@ export async function verifyCopy(site: Site, tree: Tree, held: string, deps: Per
     await site.driver.remove(tree, held);
     if (site.decl.tags.includes("local")) {
       try {
-        const bytes = await deps.fetch(held, tree, site.decl.id);
-        await site.driver.put(tree, held, bytes);
+        const size = await place(site.driver, tree, held, deps, site.decl.id);
         deps.index.putCopy({
           store: site.decl.id,
           tree,
           hash: held,
           state: "verified",
-          size: bytes.length,
+          size,
           verified_at: second(deps.now()),
           generation: 0,
         });
@@ -292,14 +312,13 @@ export async function perform(
     try {
       if (!site?.driver) throw new AthError("EXTERNAL", `${a.store} is not reachable from this host`);
       if (a.op === "copy") {
-        const bytes = await deps.fetch(a.hash, a.tree);
-        await site.driver.put(a.tree, a.hash, bytes);
+        const size = await place(site.driver, a.tree, a.hash, deps);
         deps.index.putCopy({
           store: a.id,
           tree: a.tree,
           hash: a.hash,
           state: "verified",
-          size: bytes.length,
+          size,
           verified_at: second(deps.now()),
           generation: 0,
         });

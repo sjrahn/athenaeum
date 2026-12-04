@@ -5,7 +5,7 @@
 // inventoried from the scanner's manifest, a file of it ingested by hardlink with the scanner's testimony kept; and a
 // deleted index rebuilt by inventory, receipts and all.
 import { afterAll, beforeAll, describe, expect, test } from "bun:test";
-import { chmodSync, existsSync, mkdirSync, readFileSync, rmSync, statSync, writeFileSync } from "node:fs";
+import { chmodSync, existsSync, mkdirSync, readdirSync, readFileSync, rmSync, statSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import {
   type CopyView,
@@ -15,7 +15,10 @@ import {
   type Labels,
   localDriver,
   observedDriver,
+  openIndex,
+  type PerformDeps,
   parsePolicy,
+  perform,
   type StoreDecl,
 } from "@ath/custody";
 import { blake3Factory } from "@ath/scanner/hasher.ts";
@@ -332,6 +335,52 @@ describe("custody", () => {
     // verified where it lies, hashed as it is read
     expect(await d.verify!("artifacts", r.hash)).toEqual({ ok: true, size: 18 });
     expect(await d.verify!("artifacts", "0".repeat(64))).toBeNull();
+  });
+
+  test("a copy between stores on this host is made from a file — a clone where the filesystem makes one — never from bytes held whole", async () => {
+    const a = await host();
+    const text = "cloned or streamed, never held whole\n";
+    const hash = (await a.ok(["ingest", a.file("c.txt", text)])).results[0].hash as string;
+    const src = join(a.h, "data", "athenaeum", "artifacts", hash.slice(0, 2), hash);
+    const nas = decl("nas", ["hdd"]);
+    mkdirSync(join(a.h, "nas"), { recursive: true });
+    writeFileSync(join(a.h, "nas", "store.yaml"), `id: ${nas.id}\n`);
+    const d = localDriver(nas, join(a.h, "nas"));
+    // a reconcile copy: the route's file handed to the driver; resolving bytes would fail the action
+    const index = openIndex(join(a.h, "copy-index.sqlite"));
+    const deps: PerformDeps = {
+      sites: [{ decl: nas, driver: d }],
+      index,
+      policies: [],
+      fetch: () => Promise.reject(new Error("bytes resolved whole")),
+      locate: (h) => (h === hash ? src : null),
+      holding: () => {
+        throw new Error("unused");
+      },
+      now: () => now,
+    };
+    const r = await perform([{ op: "copy", hash, tree: "artifacts", store: "nas", id: nas.id, size: text.length, why: "test" }], deps);
+    expect(r.failed).toEqual([]);
+    const placed = d.pathOf!("artifacts", hash)!;
+    expect(readFileSync(placed, "utf8")).toBe(text);
+    expect(statSync(placed).mode & 0o777).toBe(0o444);
+    expect(index.copies(hash)).toEqual([expect.objectContaining({ store: nas.id, state: "verified", size: text.length })]);
+    // a source that is not the hash it is placed as leaves nothing behind
+    const other = a.file("other.txt", "not those bytes\n");
+    await expect(d.putFile!("artifacts", "0".repeat(64), other)).rejects.toThrow("did not verify as written");
+    expect(d.pathOf!("artifacts", "0".repeat(64))).toBeNull();
+    expect(readdirSync(join(a.h, "nas", "artifacts", "00"))).toEqual([]);
+    // where the file a route keeps is not its hash, the copy comes from bytes resolved and verified through every route
+    const third = a.file("third.txt", "the located file is corrupt\n");
+    const h3 = (await a.ok(["ingest", third])).results[0].hash as string;
+    const viaBytes = await perform([{ op: "copy", hash: h3, tree: "artifacts", store: "nas", id: nas.id, size: 28, why: "test" }], {
+      ...deps,
+      locate: () => other,
+      fetch: async () => new Uint8Array(readFileSync(third)),
+    });
+    expect(viaBytes.failed).toEqual([]);
+    expect(readFileSync(d.pathOf!("artifacts", h3)!, "utf8")).toBe("the located file is corrupt\n");
+    index.close();
   });
 
   test("a copy is verified where it lies, hashed as it is read: a corrupt local copy fails, a missing one is none", async () => {

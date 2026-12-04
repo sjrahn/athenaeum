@@ -1,8 +1,8 @@
 #!/usr/bin/env bun
 // A stand-in for rclone in the custody tests: a remote `fake:<dir>` is that directory. It answers the commands the
-// rclone driver uses — lsjson, cat, rcat, moveto, deletefile, about — as rclone does, exiting 3 where rclone finds
+// rclone driver uses — lsjson, cat, rcat, copyto, moveto, deletefile, about — as rclone does, exiting 3 where rclone finds
 // nothing. FAKE_RCLONE_DOWN=1 makes every remote unreachable.
-import { existsSync, mkdirSync, readdirSync, readFileSync, renameSync, rmSync, statSync, writeFileSync } from "node:fs";
+import { copyFileSync, existsSync, mkdirSync, readdirSync, readFileSync, renameSync, rmSync, statSync, writeFileSync } from "node:fs";
 import { dirname, join, relative } from "node:path";
 
 const [cmd, ...rest] = process.argv.slice(2);
@@ -31,7 +31,8 @@ const walk = (d: string, base: string, out: { Path: string; Name: string; Size: 
   }
   return out;
 };
-const p = args[0] ? local(args[0]) : "";
+// copyto reads a path on this host and writes the remote; every other command names the remote first
+const p = args[0] && cmd !== "copyto" ? local(args[0]) : "";
 switch (cmd) {
   case "lsjson":
     if (!existsSync(p)) miss();
@@ -45,6 +46,12 @@ switch (cmd) {
     mkdirSync(dirname(p), { recursive: true });
     writeFileSync(p, new Uint8Array(await Bun.stdin.arrayBuffer()));
     break;
+  case "copyto": {
+    const to = local(args[1]!);
+    mkdirSync(dirname(to), { recursive: true });
+    copyFileSync(args[0]!, to);
+    break;
+  }
   case "moveto": {
     const to = local(args[1]!);
     mkdirSync(dirname(to), { recursive: true });

@@ -4,11 +4,23 @@
 // rclone reaches. An observed tree is read by path and inventoried through the scanner's published manifest (§18.5).
 // A transfer keeps within the bandwidth the access file grants the store on this host.
 import { Database } from "bun:sqlite";
-import { existsSync, mkdirSync, readdirSync, readFileSync, renameSync, rmSync, statfsSync, statSync } from "node:fs";
+import {
+  chmodSync,
+  constants,
+  copyFileSync,
+  existsSync,
+  mkdirSync,
+  readdirSync,
+  readFileSync,
+  renameSync,
+  rmSync,
+  statfsSync,
+  statSync,
+} from "node:fs";
 import { dirname, join } from "node:path";
 import { AthError } from "@ath/kit/errors.ts";
 import { fsyncDir, writeTemp } from "@ath/kit/fs.ts";
-import { blake3File, blake3Hex } from "@ath/kit/hash.ts";
+import { blake3File, blake3Hex, blake3Stream } from "@ath/kit/hash.ts";
 import type { Tree } from "./local.ts";
 import type { Access, StoreDecl } from "./stores.ts";
 
@@ -47,6 +59,11 @@ export interface Driver {
    * it is still its hash, or null when the store holds no copy. A driver without it is verified through `get`. */
   verify?(tree: Tree, hash: string): Promise<{ ok: boolean; size: number } | null>;
   put(tree: Tree, hash: string, bytes: Uint8Array): Promise<void>;
+  /** Place a copy from a file on this host, never holding it whole: a clone where the filesystem makes one, else a
+   * streamed copy; verified as it is read before it takes its name. Returns how it was made. */
+  putFile?(tree: Tree, hash: string, src: string): Promise<"reflink" | "copy">;
+  /** Where on this host the store keeps its copy, when it keeps one as a file here. */
+  pathOf?(tree: Tree, hash: string): string | null;
   remove(tree: Tree, hash: string): Promise<void>;
   stat(): Promise<{ used?: number; free?: number }>;
   /** Whether the store answers now: its mark is where the access file says (a disk plugged in, a remote reached). */
@@ -125,6 +142,33 @@ export function localDriver(decl: StoreDecl, root: string, bwlimit?: number): Dr
       mkdirSync(dirname(p), { recursive: true });
       renameSync(tmp, p);
       fsyncDir(dirname(p));
+    },
+    pathOf: (t, h) => (existsSync(path(t, h)) ? path(t, h) : null),
+    async putFile(t, h, src) {
+      const p = path(t, h);
+      if (existsSync(p)) return "copy";
+      if (!existsSync(join(root, "store.yaml"))) throw new AthError("EXTERNAL", `${decl.name}: no store is at ${root}; nothing written`);
+      mkdirSync(dirname(p), { recursive: true });
+      const tmp = `${p}.${process.pid}.tmp`;
+      const t0 = performance.now();
+      let how: "reflink" | "copy" = "reflink";
+      try {
+        copyFileSync(src, tmp, constants.COPYFILE_FICLONE_FORCE);
+      } catch {
+        rmSync(tmp, { force: true });
+        copyFileSync(src, tmp);
+        how = "copy";
+      }
+      chmodSync(tmp, 0o444);
+      const r = await blake3File(tmp);
+      if (how === "copy") await pace(r.bytes, t0, bwlimit);
+      if (r.blake3 !== h) {
+        rmSync(tmp, { force: true });
+        throw new AthError("EXTERNAL", `the copy of ${h} in ${decl.name} did not verify as written`);
+      }
+      renameSync(tmp, p);
+      fsyncDir(dirname(p));
+      return how;
     },
     remove: async (t, h) => rmSync(path(t, h), { force: true }),
     async stat() {
@@ -238,6 +282,11 @@ export function observedDriver(decl: StoreDecl, root: string): Driver {
       }
       return null;
     },
+    pathOf(t, h) {
+      if (t !== "artifacts") return null;
+      for (const path of pathsOf(h)) if (existsSync(join(root, path))) return join(root, path);
+      return null;
+    },
     async verify(t, h) {
       if (t !== "artifacts") return null;
       for (const path of pathsOf(h)) {
@@ -266,7 +315,7 @@ export function rcloneDriver(decl: StoreDecl, remote: string, bin = "rclone", bw
   const run = async (args: string[], stdin?: Uint8Array) => {
     const exe = Bun.which(bin, { PATH: process.env.PATH ?? "" });
     if (!exe) throw new AthError("EXTERNAL", `${bin} is not on PATH; ${decl.name} is reached through it`);
-    const limit = bwlimit && ["rcat", "cat"].includes(args[0]!) ? [`--bwlimit=${Math.max(1, Math.floor(bwlimit / 1024))}K`] : [];
+    const limit = bwlimit && ["rcat", "cat", "copyto"].includes(args[0]!) ? [`--bwlimit=${Math.max(1, Math.floor(bwlimit / 1024))}K`] : [];
     const p = Bun.spawn([exe, args[0]!, ...limit, ...args.slice(1)], {
       stdin: stdin ? new Blob([stdin as unknown as ArrayBuffer]) : "ignore",
       stdout: "pipe",
@@ -277,6 +326,23 @@ export function rcloneDriver(decl: StoreDecl, remote: string, bin = "rclone", bw
     return { ok: code === 0, code, out, err: err.trim() };
   };
   const at = (t: Tree, h: string) => `${remote.replace(/\/$/, "")}/${t}/${h.slice(0, 2)}/${h}`;
+  /** `rclone cat` hashed as it streams, never held whole: the BLAKE3 and the size, or null when rclone fails. */
+  const catHash = async (target: string): Promise<{ blake3: string; bytes: number } | null> => {
+    const exe = Bun.which(bin, { PATH: process.env.PATH ?? "" });
+    if (!exe) throw new AthError("EXTERNAL", `${bin} is not on PATH; ${decl.name} is reached through it`);
+    const limit = bwlimit ? [`--bwlimit=${Math.max(1, Math.floor(bwlimit / 1024))}K`] : [];
+    const p = Bun.spawn([exe, "cat", ...limit, target], { stdin: "ignore", stdout: "pipe", stderr: "pipe", env: process.env });
+    const h = await blake3Stream();
+    let n = 0;
+    const drain = (async () => {
+      for await (const chunk of p.stdout) {
+        h.update(chunk);
+        n += chunk.byteLength;
+      }
+    })();
+    const [, , code] = await Promise.all([drain, new Response(p.stderr).text(), p.exited]);
+    return code === 0 ? { blake3: h.digest(), bytes: n } : null;
+  };
   return {
     decl,
     capabilities: ["inventory", "get", "put", "remove", "stat"],
@@ -314,6 +380,25 @@ export function rcloneDriver(decl: StoreDecl, remote: string, bin = "rclone", bw
       }
       const mv = await run(["moveto", tmp, at(t, h)]);
       if (!mv.ok) throw new AthError("EXTERNAL", `rclone moveto in ${decl.name}: ${mv.err}`);
+    },
+    async verify(t, h) {
+      const listed = await run(["lsjson", at(t, h)]);
+      if (!(listed.ok && listed.out.length > 2)) return null;
+      const r = await catHash(at(t, h));
+      return r ? { ok: r.blake3 === h, size: r.bytes } : null;
+    },
+    async putFile(t, h, src) {
+      const tmp = `${at(t, h)}.${process.pid}.tmp`;
+      const w = await run(["copyto", src, tmp]);
+      if (!w.ok) throw new AthError("EXTERNAL", `rclone copyto into ${decl.name}: ${w.err}`);
+      const back = await catHash(tmp);
+      if (back?.blake3 !== h) {
+        await run(["deletefile", tmp]);
+        throw new AthError("EXTERNAL", `the copy of ${h} in ${decl.name} did not verify as written`);
+      }
+      const mv = await run(["moveto", tmp, at(t, h)]);
+      if (!mv.ok) throw new AthError("EXTERNAL", `rclone moveto in ${decl.name}: ${mv.err}`);
+      return "copy";
     },
     async remove(t, h) {
       const r = await run(["deletefile", at(t, h)]);

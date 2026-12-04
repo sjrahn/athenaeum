@@ -107,6 +107,7 @@ async function world(ctx: KitCtx, s: Sites) {
     index: s.index,
     policies: s.policies,
     fetch: async (h, tree, avoid) => (await res.resolve(h, tree, avoid)).bytes,
+    locate: res.locate,
     holding: (h, tree) => {
       const was = held.find((x) => x.hash === h && x.tree === tree);
       if (!was) throw new AthError("NOT_FOUND", `the instance holds no ${tree === "testimony" ? "testimony" : "artifact"} ${h}`);
@@ -192,6 +193,7 @@ export const custodyVerify = defineCommand({
         index: s.index,
         policies: s.policies,
         fetch: async (h: string, t: Tree, avoid?: string) => (await res.resolve(h, t, avoid)).bytes,
+        locate: res.locate,
         holding: () => {
           throw new Error("unused");
         },
