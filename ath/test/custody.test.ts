@@ -5,7 +5,7 @@
 // inventoried from the scanner's manifest, a file of it ingested by hardlink with the scanner's testimony kept; and a
 // deleted index rebuilt by inventory, receipts and all.
 import { afterAll, beforeAll, describe, expect, test } from "bun:test";
-import { existsSync, mkdirSync, readFileSync, rmSync, statSync, writeFileSync } from "node:fs";
+import { chmodSync, existsSync, mkdirSync, readFileSync, rmSync, statSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import {
   type CopyView,
@@ -13,6 +13,7 @@ import {
   evaluate,
   holdsWithout,
   type Labels,
+  localDriver,
   observedDriver,
   parsePolicy,
   type StoreDecl,
@@ -328,6 +329,26 @@ describe("custody", () => {
     expect(await d.has("artifacts", r.hash)).toBe(true);
     expect(await d.has("artifacts", "0".repeat(64))).toBe(false);
     expect(new TextDecoder().decode((await d.get("artifacts", r.hash))!)).toBe("a day by the lake\n");
+    // verified where it lies, hashed as it is read
+    expect(await d.verify!("artifacts", r.hash)).toEqual({ ok: true, size: 18 });
+    expect(await d.verify!("artifacts", "0".repeat(64))).toBeNull();
+  });
+
+  test("a copy is verified where it lies, hashed as it is read: a corrupt local copy fails, a missing one is none", async () => {
+    const a = await host();
+    const ing = await a.ok(["ingest", a.file("v.txt", "hashed as it is read\n")]);
+    const hash = ing.results[0].hash as string;
+    const dir = join(a.h, "data", "athenaeum");
+    const d = localDriver(decl("local", ["local"]), dir);
+    expect(await d.verify!("artifacts", hash)).toEqual({ ok: true, size: 21 });
+    expect(await d.verify!("artifacts", "0".repeat(64))).toBeNull();
+    const p = join(dir, "artifacts", hash.slice(0, 2), hash);
+    chmodSync(p, 0o644);
+    writeFileSync(p, "hashed as it is reaD\n");
+    expect(await d.verify!("artifacts", hash)).toEqual({ ok: false, size: 21 });
+    const v = await a.run(["custody", "verify", "local"]);
+    expect(v.code).toBe(1);
+    expect((v.json() as { data: { failed: unknown[] } }).data.failed).toContainEqual({ store: "local", hash });
   });
 
   test("a deleted index is rebuilt by inventory, receipts and all", async () => {

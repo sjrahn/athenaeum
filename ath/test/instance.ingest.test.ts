@@ -3,9 +3,12 @@
 // at every later delivery (§8.1), an extension over a base read from git at its pin (§4), holdings, record,
 // provenance through a container (§9.6), check (§19.2.2), reshard (§5.2) and sweep.
 import { describe, expect, test } from "bun:test";
-import { copyFileSync, existsSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
+import { copyFileSync, existsSync, mkdirSync, readFileSync, statSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
+import { intrinsicsOf } from "@ath/engine/formats/index.ts";
 import { emitRecord, loadRecord } from "@ath/engine/record/document.ts";
+import { oneBuffer } from "@ath/kit/fs.ts";
+import { blake3Hex } from "@ath/kit/hash.ts";
 import { hostPaths } from "@ath/kit/xdg.ts";
 import { ath, scratch, TESTDATA } from "./harness.ts";
 
@@ -189,6 +192,40 @@ describe("ingest", () => {
     const work = stage("sign.jpg");
     expect((await ath(["ingest", "sign.jpg"], { env: { USER: undefined }, cwd: work })).code).toBe(77);
     expect((await ath(["ingest", "sign.jpg"], { env, cwd: work })).code).toBe(78);
+  });
+
+  test("an artifact past what one buffer holds is streamed: held where its format reads nothing, refused where a reader needs it whole", async () => {
+    const root = await init(join(scratch(), "large"));
+    const h = scratch();
+    const own = { ...env, XDG_DATA_HOME: join(h, "data"), XDG_STATE_HOME: join(h, "state"), XDG_CONFIG_HOME: join(h, "config") };
+    const work = stage("drive-folder.zip");
+    // binary with no reader: control bytes throughout, no signature, no extension that names a format
+    const blob = new Uint8Array(6000).map((_, i) => (i * 7) % 9);
+    writeFileSync(join(work, "dump.bin"), blob);
+    const whole = await intrinsicsOf(blob, "application/octet-stream");
+    const hash = await blake3Hex(blob);
+    const was = oneBuffer.most;
+    oneBuffer.most = 1000;
+    try {
+      const r = await ath(["--json", "--root", root, "ingest", "dump.bin"], { env: own, cwd: work });
+      expect(r.code, r.stdout).toBe(0);
+      expect(json<{ results: { status: string; hash: string }[] }>(r).data.results[0]).toMatchObject({ status: "new", hash });
+      // the projection a whole read would have written, and the bytes placed by hash, read-only
+      const rec = loadRecord(readFileSync(join(root, "corpus/records", hash.slice(0, 2), `${hash}.yaml`), "utf8"));
+      expect(rec.intrinsics).toEqual(whole.value);
+      const placed = join(hostPaths(own).data, "artifacts", hash.slice(0, 2), hash);
+      expect(new Uint8Array(readFileSync(placed))).toEqual(blob);
+      expect(statSync(placed).mode & 0o777).toBe(0o444);
+
+      // a zip's reader takes it whole: refused before anything of it is placed
+      const z = await ath(["--json", "--root", root, "ingest", "drive-folder.zip"], { env: own, cwd: work });
+      expect(z.code).toBe(73);
+      expect(json<never>(z).error!.message).toContain("the zip reader takes an artifact whole");
+      expect(existsSync(join(root, "corpus/records/da"))).toBe(false);
+      expect(existsSync(join(hostPaths(own).data, "artifacts", "da", ZIP))).toBe(false);
+    } finally {
+      oneBuffer.most = was;
+    }
   });
 });
 

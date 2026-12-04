@@ -8,7 +8,7 @@ import { existsSync, mkdirSync, readdirSync, readFileSync, renameSync, rmSync, s
 import { dirname, join } from "node:path";
 import { AthError } from "@ath/kit/errors.ts";
 import { fsyncDir, writeTemp } from "@ath/kit/fs.ts";
-import { blake3Hex } from "@ath/kit/hash.ts";
+import { blake3File, blake3Hex } from "@ath/kit/hash.ts";
 import type { Tree } from "./local.ts";
 import type { Access, StoreDecl } from "./stores.ts";
 
@@ -43,6 +43,9 @@ export interface Driver {
   inventory(): Promise<Present[]>;
   has(tree: Tree, hash: string): Promise<boolean>;
   get(tree: Tree, hash: string): Promise<Uint8Array | null>;
+  /** Hash a copy where it lies, as it is read — an artifact may be larger than one buffer holds: its size and whether
+   * it is still its hash, or null when the store holds no copy. A driver without it is verified through `get`. */
+  verify?(tree: Tree, hash: string): Promise<{ ok: boolean; size: number } | null>;
   put(tree: Tree, hash: string, bytes: Uint8Array): Promise<void>;
   remove(tree: Tree, hash: string): Promise<void>;
   stat(): Promise<{ used?: number; free?: number }>;
@@ -98,6 +101,14 @@ export function localDriver(decl: StoreDecl, root: string, bwlimit?: number): Dr
       const b = new Uint8Array(readFileSync(p));
       await pace(b.length, t0, bwlimit);
       return b;
+    },
+    async verify(t, h) {
+      const p = path(t, h);
+      if (!existsSync(p)) return null;
+      const t0 = performance.now();
+      const r = await blake3File(p);
+      await pace(r.bytes, t0, bwlimit);
+      return { ok: r.blake3 === h, size: r.bytes };
     },
     async put(t, h, bytes) {
       const p = path(t, h);
@@ -224,6 +235,16 @@ export function observedDriver(decl: StoreDecl, root: string): Driver {
         if (!existsSync(p)) continue;
         const b = new Uint8Array(readFileSync(p));
         if ((await blake3Hex(b)) === h) return b;
+      }
+      return null;
+    },
+    async verify(t, h) {
+      if (t !== "artifacts") return null;
+      for (const path of pathsOf(h)) {
+        const p = join(root, path);
+        if (!existsSync(p)) continue;
+        const r = await blake3File(p);
+        if (r.blake3 === h) return { ok: true, size: r.bytes };
       }
       return null;
     },

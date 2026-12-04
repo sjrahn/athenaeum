@@ -11,7 +11,7 @@ import { existsSync, readdirSync, readFileSync, statSync } from "node:fs";
 import { basename, dirname, join, relative, resolve, sep } from "node:path";
 import { defineContract, z } from "@ath/contracts";
 import { applies, type Labels, tagsMatch } from "@ath/custody";
-import { intrinsicsOf } from "@ath/engine/formats/index.ts";
+import { formatOf, intrinsicsOf, opaqueIntrinsics, type Projection } from "@ath/engine/formats/index.ts";
 import { sniffMime } from "@ath/engine/formats/sniff.ts";
 import { ownRecord, recordPath, recordView, writeRecord } from "@ath/engine/instance/instance.ts";
 import type { RecordDoc } from "@ath/engine/record/document.ts";
@@ -19,7 +19,8 @@ import { admit, isOriginOf, originOf, parseTestimony, receiptBytes } from "@ath/
 import { canonicalJson } from "@ath/kit/canonical.ts";
 import { defineCommand } from "@ath/kit/define.ts";
 import { AthError } from "@ath/kit/errors.ts";
-import { blake3Hex } from "@ath/kit/hash.ts";
+import { oneBuffer, readHead } from "@ath/kit/fs.ts";
+import { blake3File, blake3Hex } from "@ath/kit/hash.ts";
 import { fileTestimony, observationOf } from "@ath/scanner/testimony.ts";
 import { custodyIndex, instanceOf } from "./context.ts";
 import { openSites, testimonyLabels } from "./sites.ts";
@@ -45,6 +46,9 @@ const contract = defineContract({
   },
   data: z.object({ results: z.array(result) }),
 });
+
+/** How much of a streamed artifact sniffing reads: past the 4 MiB within which a JSON document is parsed whole. */
+const SNIFF_HEAD = 4 * 1024 * 1024 + 1;
 
 /** Testimony delivered beside a file: `<file>.testimony.<ext>` (§9.2.1). */
 function besideTestimony(file: string): string[] {
@@ -94,8 +98,10 @@ export const ingestCommand = defineCommand({
       const results: z.input<typeof result>[] = [];
       for (const f of [...new Set(a.files.map((x) => resolve(ctx.cwd, x)))]) {
         if (!existsSync(f) || !statSync(f).isFile()) throw new AthError("NOT_FOUND", `no file ${relative(ctx.cwd, f) || f}`);
-        const bytes = new Uint8Array(readFileSync(f));
-        const hash = await blake3Hex(bytes);
+        // an artifact is read whole only where one buffer holds it; a larger one is streamed, never held in memory
+        const size = statSync(f).size;
+        const bytes = size <= oneBuffer.most ? new Uint8Array(readFileSync(f)) : null;
+        const hash = bytes ? await blake3Hex(bytes) : (await blake3File(f)).blake3;
         const name = basename(f);
         const shown = relative(ctx.cwd, f) || f;
         const delivered: { path: string; bytes: Uint8Array; name?: string }[] = besideTestimony(f).map((p) => ({
@@ -136,14 +142,31 @@ export const ingestCommand = defineCommand({
           continue;
         }
         const held = recordView(inst, hash);
-        const projection = held ? null : await intrinsicsOf(bytes, sniffMime(bytes, name));
+        let projection: Projection | null = null;
+        if (!held) {
+          // a streamed artifact is sniffed from its head, and held only where its format defines nothing more from
+          // its bytes: a format's reader takes them whole
+          const sniffed = sniffMime(bytes ?? readHead(f, SNIFF_HEAD), name);
+          projection = bytes ? await intrinsicsOf(bytes, sniffed) : opaqueIntrinsics(sniffed, size);
+          if (!projection) {
+            results.push({
+              file: shown,
+              status: "refused",
+              hash,
+              problems: [
+                `the ${formatOf(sniffed).name} reader takes an artifact whole, and at ${size} bytes this one is past the ${oneBuffer.most} one buffer holds`,
+              ],
+            });
+            continue;
+          }
+        }
         // placement is the local store's: refused where a policy confines the artifact or its testimony elsewhere
         const mime = String((projection?.value ?? held?.record.intrinsics)?.mime);
         const tools = admitted
           .map((t) => (t.doc.producer as { tool?: unknown } | undefined)?.tool)
           .filter((t): t is string => typeof t === "string");
         const confined = [
-          ...confining({ shapes: [], origins: [...new Set(tools)], kinds: [], mime, size: bytes.length, testimony: false }),
+          ...confining({ shapes: [], origins: [...new Set(tools)], kinds: [], mime, size, testimony: false }),
           ...admitted.flatMap((t) => confining(testimonyLabels(t.bytes.length))),
         ];
         if (confined.length) {
@@ -163,13 +186,14 @@ export const ingestCommand = defineCommand({
             placed = how;
             index.setObservedLink(tree.site.decl.id, tree.rel, `${store.id} ${how}`);
           }
-        } else await store.put("artifacts", hash, bytes);
+        } else if (bytes) await store.put("artifacts", hash, bytes);
+        else await store.link("artifacts", hash, f, []);
         index.putCopy({
           store: store.id,
           tree: "artifacts",
           hash,
           state: "verified",
-          size: bytes.length,
+          size,
           verified_at: ctx.wall.iso(),
           generation: 0,
           ...(placed === "hardlink" && tree ? { link: `${tree.site.decl.id}:${tree.rel}` } : {}),

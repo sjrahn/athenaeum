@@ -1,6 +1,6 @@
 // fs.ts — every write is atomic (spec §19.3.1): written under a temporary name in the target's directory, fsynced,
 // renamed into place, and the directory fsynced so the rename survives a crash.
-import { closeSync, fsyncSync, mkdirSync, openSync, renameSync, rmSync, writeSync } from "node:fs";
+import { closeSync, fsyncSync, mkdirSync, openSync, readSync, renameSync, rmSync, writeSync } from "node:fs";
 import { basename, dirname, join } from "node:path";
 
 let seq = 0;
@@ -43,3 +43,20 @@ export function writeAtomic(path: string, data: string | Uint8Array, mode = 0o64
 }
 
 export const ensureDir = (p: string) => mkdirSync(p, { recursive: true });
+
+/** The most bytes this runtime reads into one buffer (Bun refuses a read of 2^32 bytes or more): a file larger is only
+ * ever streamed. An object so a test can lower it rather than write a file of four gigabytes. */
+export const oneBuffer = { most: 2 ** 32 - 1 };
+
+/** The first `n` bytes of a file, or all of it when it is shorter. */
+export function readHead(path: string, n: number): Uint8Array {
+  const fd = openSync(path, "r");
+  try {
+    const buf = new Uint8Array(n);
+    let got = 0;
+    for (let r = -1; got < n && r !== 0; got += r) r = readSync(fd, buf, got, n - got, got);
+    return buf.subarray(0, got);
+  } finally {
+    closeSync(fd);
+  }
+}

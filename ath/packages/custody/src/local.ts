@@ -2,11 +2,11 @@
 // `artifacts/` and `testimony/` laid out by hash, its id written into the store itself so the store is recognised
 // wherever it is. A put writes under a temporary name, verifies the BLAKE3 as the bytes are written, and renames
 // into place (§18.3.1); a read verifies again (§18.1). The local store holds without persisting: it is evictable.
-import { constants, copyFileSync, existsSync, linkSync, mkdirSync, readFileSync, renameSync, rmSync } from "node:fs";
+import { chmodSync, constants, copyFileSync, existsSync, linkSync, mkdirSync, readFileSync, renameSync, rmSync } from "node:fs";
 import { dirname, join } from "node:path";
 import { AthError } from "@ath/kit/errors.ts";
 import { fsyncDir, writeAtomic, writeTemp } from "@ath/kit/fs.ts";
-import { blake3Hex } from "@ath/kit/hash.ts";
+import { blake3File, blake3Hex } from "@ath/kit/hash.ts";
 import { UUID } from "@ath/kit/root.ts";
 
 export type Tree = "artifacts" | "testimony";
@@ -59,7 +59,7 @@ export function openLocalStore(dir: string): LocalStore {
       if (got !== hash) throw new AthError("CONFLICT", `bytes hash to ${got}, not ${hash}`);
       const tmp = writeTemp(p, bytes, 0o444);
       // a copy verified at write: re-hash what landed before it takes the name (§19.3.1)
-      if ((await blake3Hex(new Uint8Array(readFileSync(tmp)))) !== hash) {
+      if ((await blake3File(tmp)).blake3 !== hash) {
         rmSync(tmp, { force: true });
         throw new AthError("EXTERNAL", `the copy of ${hash} did not verify as written`);
       }
@@ -85,8 +85,12 @@ export function openLocalStore(dir: string): LocalStore {
         }
       }
       // a hardlink shares the observed file's inode: its mode is the observed file's, and is left alone
-      if (how === "copy") copyFileSync(src, tmp);
-      if ((await blake3Hex(new Uint8Array(readFileSync(tmp)))) !== hash) {
+      if (how === "copy") {
+        copyFileSync(src, tmp);
+        chmodSync(tmp, 0o444);
+      }
+      // hashed as it is read: an artifact may be larger than one buffer holds
+      if ((await blake3File(tmp)).blake3 !== hash) {
         rmSync(tmp, { force: true });
         throw new AthError("CONFLICT", `${src} no longer hashes to ${hash}`);
       }

@@ -246,4 +246,12 @@ export async function intrinsicsOf(bytes: Uint8Array, mime: string): Promise<Pro
   return { value, constituents, format };
 }
 
+/** The projection of an artifact too large to read whole, from its mime and size alone — only where its format defines
+ * nothing more from its bytes (§10.4.4); null where the format has a reader, which needs the bytes. */
+export function opaqueIntrinsics(mime: string, size: number): Projection | null {
+  const format = formatOf(mime);
+  if (format.name !== "bytes") return null;
+  return { value: { op: intrinsicsOp(format), mime, bytes: size }, constituents: [], format };
+}
+
 export { type Format, formatNamed, formatOf, formats, intrinsicsOp, parseIntrinsicsOp } from "./format.ts";

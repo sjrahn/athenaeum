@@ -193,23 +193,30 @@ export interface PerformDeps {
 
 const second = (d: Date) => `${d.toISOString().slice(0, 19)}Z`;
 
+/** A copy hashed where it lies: by the driver's streamed `verify`, else through `get`; null when the store holds none. */
+async function hashWhereHeld(d: Driver, tree: Tree, held: string): Promise<{ ok: boolean; size: number } | null> {
+  if (d.verify) return d.verify(tree, held);
+  const b = await d.get(tree, held);
+  return b === null ? null : { ok: (await blake3Hex(b)) === held, size: b.length };
+}
+
 /** Hash what a store keeps for a copy and record the outcome; true when it verifies. A corrupt local copy is removed
  * and, where another route holds the bytes, restored (§18.5.3). */
 export async function verifyCopy(site: Site, tree: Tree, held: string, deps: PerformDeps): Promise<boolean> {
   if (!site.driver) throw new AthError("EXTERNAL", `${site.decl.name} is not reachable from this host`);
-  const b = await site.driver.get(tree, held);
-  const ok = b !== null && (await blake3Hex(b)) === held;
+  const v = await hashWhereHeld(site.driver, tree, held);
+  const ok = v?.ok === true;
   const prior = deps.index.copies(held).find((c) => c.store === site.decl.id);
   deps.index.putCopy({
     store: site.decl.id,
     tree,
     hash: held,
     state: ok ? "verified" : "missing",
-    size: b?.length ?? prior?.size ?? 0,
+    size: v?.size ?? prior?.size ?? 0,
     verified_at: ok ? second(deps.now()) : null,
     generation: prior?.generation ?? 0,
   });
-  if (!ok && b !== null && site.decl.role === "managed") {
+  if (!ok && v !== null && site.decl.role === "managed") {
     await site.driver.remove(tree, held);
     if (site.decl.tags.includes("local")) {
       try {
