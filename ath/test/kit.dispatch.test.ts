@@ -5,6 +5,7 @@ import { join } from "node:path";
 import { defineContract, z } from "@ath/contracts";
 import { defineCommand } from "@ath/kit/define.ts";
 import { AthError } from "@ath/kit/errors.ts";
+import { progressOf } from "@ath/kit/events.ts";
 import { readHistory } from "@ath/kit/history.ts";
 import { createRegistry } from "@ath/kit/registry.ts";
 import { hostPaths, instanceState } from "@ath/kit/xdg.ts";
@@ -82,7 +83,25 @@ describe("dispatch", () => {
     expect(env.ok).toBe(true);
     expect(env.cmd).toBe("greet");
     expect(env.data.msg).toBe("hi BOB");
-    expect(j.stderr).toBe("");
+    // what a command reports while it runs goes to stderr in either mode; stdout holds the envelope alone
+    expect(j.stderr).toBe("warn: careful\n");
+    expect(j.stdout.trim().split("\n")).toHaveLength(1);
+    expect((await ath(["--json", "-q", "greet", "bob"], { registry: reg })).stderr).toBe("warn: careful\n");
+  });
+
+  test("a long run's progress: each item at debug, a count at info no more often than its interval", () => {
+    const seen: { level: string; msg: string }[] = [];
+    let t = 0;
+    const tick = progressOf({ emit: (e) => void seen.push(e), subscribe: () => () => {} }, "copy", 4, 1000, () => t);
+    tick("a");
+    t = 400;
+    tick("b", " · 1 GiB");
+    t = 1200;
+    tick("c", " · 2 GiB");
+    t = 1500;
+    tick("d");
+    expect(seen.filter((e) => e.level === "debug").map((e) => e.msg)).toEqual(["a", "b", "c", "d"]);
+    expect(seen.filter((e) => e.level === "info").map((e) => e.msg)).toEqual(["copy: 3 of 4 · 2 GiB"]);
   });
 
   test("a verdict is an ok envelope with exit_code 1", async () => {

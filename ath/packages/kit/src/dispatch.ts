@@ -5,7 +5,7 @@ import { resolveCaller } from "./caller.ts";
 import { clockAt, isoSecond, makeClock, wallClock } from "./clock.ts";
 import { errEnvelope, okEnvelope, toAthError } from "./envelope.ts";
 import { AthError } from "./errors.ts";
-import { collectSink, createEventBus, levelFor, textSink } from "./events.ts";
+import { createEventBus, levelFor, textSink } from "./events.ts";
 import { checkGates, HiddenError, visible } from "./gates.ts";
 import { appendHistory } from "./history.ts";
 import type { Io } from "./io.ts";
@@ -225,7 +225,8 @@ export async function runCli(argv: readonly string[], deps: DispatchDeps): Promi
   }
 
   const events = createEventBus(clock);
-  const sink = json ? collectSink() : textSink(io, levelFor(g.verbose, g.quiet));
+  // progress goes to stderr in either mode: under --json stdout carries the envelope alone
+  const sink = textSink(io, levelFor(g.verbose, g.quiet));
   events.subscribe(sink);
   const ctx: KitCtx = {
     io,

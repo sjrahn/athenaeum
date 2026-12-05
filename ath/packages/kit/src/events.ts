@@ -31,6 +31,26 @@ export function textSink(io: Io, min: EventLevel): EventSink {
   };
 }
 
+/** A long run's progress on the event bus: each item at debug, and a count at info no more often than every `every` ms
+ * — the item done of the total, and what the caller adds. A run that ends sooner prints nothing at info. */
+export function progressOf(
+  events: EventBus,
+  kind: string,
+  total: number,
+  every = 5000,
+  now: () => number = () => performance.now(),
+): (item: string, extra?: string) => void {
+  let last = now();
+  let n = 0;
+  return (item, extra = "") => {
+    n++;
+    events.emit({ kind, level: "debug", msg: item });
+    if (now() - last < every) return;
+    last = now();
+    events.emit({ kind, level: "info", msg: `${kind}: ${n} of ${total}${extra}` });
+  };
+}
+
 export function collectSink(): EventSink & { events: KitEvent[] } {
   const events: KitEvent[] = [];
   const sink = ((e: KitEvent) => void events.push(e)) as EventSink & { events: KitEvent[] };

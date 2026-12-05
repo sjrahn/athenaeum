@@ -25,6 +25,7 @@ import { containersIndex, holdings, resolvePrefix } from "@ath/engine/instance/i
 import { canonicalJson } from "@ath/kit/canonical.ts";
 import { defineCommand } from "@ath/kit/define.ts";
 import { AthError } from "@ath/kit/errors.ts";
+import { progressOf } from "@ath/kit/events.ts";
 import { UUID } from "@ath/kit/root.ts";
 import type { KitCtx } from "@ath/kit/types.ts";
 import { resolver } from "./artifacts.ts";
@@ -67,6 +68,9 @@ function chosen(s: Sites, name: string | undefined): { sites: Site[]; unreachabl
   }
   return { sites: s.sites.filter((x) => x.driver), unreachable: s.sites.filter((x) => !x.driver).map((x) => x.decl.name) };
 }
+
+/** A byte count in GiB, to one decimal. */
+const gib = (n: number) => `${(n / 2 ** 30).toFixed(1)} GiB`;
 
 /** Everything the planning verbs need: the holdings with labels and copies, the local store's fill, free space. */
 async function world(ctx: KitCtx, s: Sites) {
@@ -201,12 +205,22 @@ export const custodyVerify = defineCommand({
       } as PerformDeps;
       let verified = 0;
       const failed: { store: string; hash: string }[] = [];
-      for (const site of sites)
-        for (const c of s.index.copiesOn(site.decl.id))
-          if (c.state !== "missing") {
-            if (await verifyCopy(site, c.tree, c.hash, deps)) verified++;
-            else failed.push({ store: site.decl.name, hash: c.hash });
-          }
+      const todo = sites.flatMap((site) =>
+        s.index
+          .copiesOn(site.decl.id)
+          .filter((c) => c.state !== "missing")
+          .map((c) => ({ site, c })),
+      );
+      const progress = progressOf(ctx.events, "verify", todo.length);
+      for (const { site, c } of todo) {
+        const ok = await verifyCopy(site, c.tree, c.hash, deps);
+        if (ok) verified++;
+        else failed.push({ store: site.decl.name, hash: c.hash });
+        progress(
+          `${ok ? "verified" : "failed"} ${c.hash.slice(0, 12)} ${site.decl.name}`,
+          failed.length ? ` · ${failed.length} failed` : "",
+        );
+      }
       return { data: { verified, failed, unreachable }, ...(failed.length ? { exitCode: 1 } : {}) };
     } finally {
       s.close();
@@ -300,7 +314,17 @@ export const custodyReconcile = defineCommand({
     try {
       const w = await world(ctx, s);
       const p = plan(w.held, { sites: s.sites, policies: s.policies, now: w.now, local: w.local, free: w.free });
-      const r = await perform(p.actions, w.deps);
+      const progress = progressOf(ctx.events, "reconcile", p.actions.length);
+      let copied = 0;
+      let failures = 0;
+      const r = await perform(p.actions, w.deps, (a, error) => {
+        if (error) failures++;
+        else if (a.op === "copy") copied += a.size;
+        progress(
+          `${error ? "failed" : "done"} ${a.op} ${a.hash.slice(0, 12)} ${a.store}${error ? `: ${error}` : ""}`,
+          ` · ${gib(copied)} copied${failures ? ` · ${failures} failed` : ""}`,
+        );
+      });
       return {
         data: { done: r.done.map(strip), failed: r.failed.map((f) => ({ ...strip(f.action), error: f.error })), unmet: p.unmet },
         ...(r.failed.length ? { exitCode: 1 } : {}),

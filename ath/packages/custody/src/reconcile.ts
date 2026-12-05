@@ -304,6 +304,8 @@ export async function removeCopy(hash: string, tree: Tree, storeId: string, deps
 export async function perform(
   actions: readonly Action[],
   deps: PerformDeps,
+  /** Told of each action as it ends, with its error when it failed. */
+  tick?: (a: Action, error?: string) => void,
 ): Promise<{ done: Action[]; failed: { action: Action; error: string }[] }> {
   const done: Action[] = [];
   const failed: { action: Action; error: string }[] = [];
@@ -327,8 +329,10 @@ export async function perform(
           throw new AthError("CONFLICT", `the copy on ${a.store} does not verify`);
       } else await removeCopy(a.hash, a.tree, a.id, deps);
       done.push(a);
+      tick?.(a);
     } catch (e) {
       failed.push({ action: a, error: (e as Error).message });
+      tick?.(a, (e as Error).message);
     }
   }
   return { done, failed };
