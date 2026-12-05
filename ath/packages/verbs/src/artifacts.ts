@@ -6,8 +6,9 @@
 import { existsSync, readFileSync } from "node:fs";
 import { join } from "node:path";
 import { type CustodyIndex, type Readable, type ResolveDeps, type Resolved, resolveHash, type Site, type Tree } from "@ath/custody";
-import { intrinsicsOf } from "@ath/engine/formats/index.ts";
+import { formatOf } from "@ath/engine/formats/index.ts";
 import { bindRecogniser } from "@ath/engine/formats/media/hints.ts";
+import { sniffMime } from "@ath/engine/formats/sniff.ts";
 import { containersIndex, type Instance, recordView } from "@ath/engine/instance/instance.ts";
 import { AthError } from "@ath/kit/errors.ts";
 import type { KitCtx } from "@ath/kit/types.ts";
@@ -77,9 +78,10 @@ export function resolver(
     later,
     containersOf: (h) => containers.get(h) ?? [],
     async extract(bytes, hash, path) {
-      const mime = recordView(inst, hash)?.record.intrinsics?.mime;
-      if (typeof mime !== "string") return null;
-      const c = (await intrinsicsOf(bytes, mime)).constituents.find((x) => x.path === path);
+      // a container that is itself an asset of another, with no record of its own, is the format its name sniffs as
+      const recorded = recordView(inst, hash)?.record.intrinsics?.mime;
+      const mime = typeof recorded === "string" ? recorded : sniffMime(bytes, containers.get(hash)?.[0]?.path.split("/").pop());
+      const c = ((await formatOf(mime).intrinsics(bytes, mime)).constituents ?? []).find((x) => x.path === path);
       return c ? c.read() : null;
     },
     index,

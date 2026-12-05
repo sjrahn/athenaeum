@@ -2,7 +2,7 @@
 // its surface or hint ops, its container role and its intrinsics op; importing it registers them and the surface
 // and hint ops. `intrinsicsOf` is a record's `intrinsics` (§8.2.1): the op, mime, size, encoding for text, the
 // format's facts, then its constituents.
-import { fileSource } from "@ath/kit/fs.ts";
+import { fileSource, oneBuffer } from "@ath/kit/fs.ts";
 import { csvIntrinsics } from "./csv/intrinsics.ts";
 import "./csv/parse.ts";
 import { epubIntrinsics } from "./epub/intrinsics.ts";
@@ -24,6 +24,7 @@ import { mboxIntrinsics, messageIntrinsics } from "./mail/intrinsics.ts";
 import "./mail/text.ts";
 import { mediaIntrinsics } from "./media/media.ts";
 import { pdfIntrinsics } from "./pdf/intrinsics.ts";
+import { sniffMime } from "./sniff.ts";
 import "./json/json.ts";
 import "./markdown/markdown.ts";
 import "./media/hints.ts";
@@ -88,7 +89,7 @@ const FORMATS: Format[] = [
     physical: [],
     ops: ["html.text@1", "html.attr@1"],
     container: "assets",
-    version: 1,
+    version: 2,
     intrinsics: htmlIntrinsics,
   },
   {
@@ -121,7 +122,7 @@ const FORMATS: Format[] = [
     physical: [],
     ops: ["epub.text@1"],
     container: "both",
-    version: 1,
+    version: 2,
     intrinsics: epubIntrinsics,
   },
   {
@@ -132,7 +133,7 @@ const FORMATS: Format[] = [
     physical: [],
     ops: ["ooxml.text@1"],
     container: "both",
-    version: 1,
+    version: 2,
     intrinsics: ooxmlIntrinsics,
   },
   {
@@ -143,7 +144,7 @@ const FORMATS: Format[] = [
     physical: [],
     ops: ["eml.text@1"],
     container: "both",
-    version: 1,
+    version: 2,
     intrinsics: messageIntrinsics,
   },
   {
@@ -220,7 +221,7 @@ const FORMATS: Format[] = [
     physical: [],
     ops: [],
     container: "assets",
-    version: 1,
+    version: 2,
     intrinsics: mboxIntrinsics,
   },
   {
@@ -231,7 +232,7 @@ const FORMATS: Format[] = [
     physical: [],
     ops: [],
     container: "assets",
-    version: 1,
+    version: 2,
     intrinsics: zipIntrinsics,
     fromSource: zipIntrinsicsOf,
   },
@@ -262,8 +263,35 @@ export async function intrinsicsOfFile(path: string, size: number, mime: string)
   return project(format, mime, size, await format.fromSource(fileSource(path, size), mime));
 }
 
-function project(format: Format, mime: string, size: number, r: IntrinsicsResult): Projection {
+/** Whether a format's constituents include assets, whose own constituents a container lists in turn. */
+const holdsAssets = (f: Format) => f.container === "assets" || f.container === "both";
+/** How much of an asset is read to tell whether it is a container before it is read whole. */
+const PEEK = 64 * 1024;
+/** Deeper than any archive a person makes; past it a nesting is a construction meant to recurse. */
+const MOST_DEPTH = 32;
+
+/** Every asset that is itself a container gets its own constituents, read from its bytes, to any depth (§7.2.2,
+ * §10.2.1): an asset one buffer does not hold, or one that recurs among those holding it, is listed without them. */
+async function nest(cs: Constituent[], above: ReadonlySet<string>): Promise<void> {
+  if (above.size >= MOST_DEPTH) return;
+  for (const c of cs) {
+    if (c.kind !== "asset" || above.has(c.blake3) || (c.size ?? 0) > oneBuffer.most) continue;
+    const peek = c.head ? c.head(PEEK) : c.read().subarray(0, PEEK);
+    if (!holdsAssets(formatOf(sniffMime(peek, c.name)))) continue;
+    const bytes = c.read();
+    const mime = sniffMime(bytes, c.name);
+    const inner = formatOf(mime);
+    if (!holdsAssets(inner)) continue;
+    const r = await inner.intrinsics(bytes, mime);
+    const own = r.constituents ?? [];
+    await nest(own, new Set([...above, c.blake3]));
+    if (own.length) c.constituents = own.map(constituentEntry);
+  }
+}
+
+async function project(format: Format, mime: string, size: number, r: IntrinsicsResult, self?: string): Promise<Projection> {
   const constituents = r.constituents ?? [];
+  await nest(constituents, new Set(self ? [self] : []));
   const value: J = { op: intrinsicsOp(format), mime, bytes: size };
   if (r.encoding) value.encoding = r.encoding;
   Object.assign(value, r.facts);

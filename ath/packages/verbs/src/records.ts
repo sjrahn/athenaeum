@@ -135,7 +135,7 @@ export const recordCommand = defineCommand({
     const { all, containers } = known(inst);
     const hash = resolvePrefix(a.subject, all);
     const v = recordView(inst, hash);
-    const within = containers.get(hash) ?? [];
+    const within = (containers.get(hash) ?? []).map(({ container, path, kind }) => ({ container, path, kind }));
     if (!v)
       return {
         data: {

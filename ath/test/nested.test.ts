@@ -1,0 +1,126 @@
+// nested.test.ts — assets of assets, held to any depth (spec §5.7, §7.2.2, §10.2.1): a container's intrinsics list
+// under each asset that is itself a container its own constituents, and so on down; the containers index finds a
+// constituent at every depth, so `record` places it, `resolve` reads it through the chain of containers, and its
+// prefix resolves; an asset too large for one buffer is listed without its own constituents.
+import { describe, expect, test } from "bun:test";
+import { writeFileSync } from "node:fs";
+import { join } from "node:path";
+import { intrinsicsOf } from "@ath/engine/formats/index.ts";
+import { oneBuffer } from "@ath/kit/fs.ts";
+import { blake3Hex } from "@ath/kit/hash.ts";
+import { ath, scratch } from "./harness.ts";
+
+const env = { ATH_ACTOR: "reader-a" };
+type Env<D> = { ok: boolean; data: D; error?: { code: string; message: string } };
+const json = <D>(r: { json: () => unknown }) => r.json() as Env<D>;
+
+const le = (n: number, bytes: number): number[] => Array.from({ length: bytes }, (_, i) => Math.floor(n / 2 ** (8 * i)) % 256);
+
+/** A classic archive of stored entries. */
+function zip(entries: [string, Uint8Array][]): Uint8Array {
+  const out: number[] = [];
+  const central: number[] = [];
+  const enc = new TextEncoder();
+  for (const [path, data] of entries) {
+    const name = enc.encode(path);
+    const offset = out.length;
+    const sizes = [...le(data.length, 4), ...le(data.length, 4)];
+    out.push(
+      ...le(0x04034b50, 4),
+      ...le(20, 2),
+      ...le(0x800, 2),
+      0,
+      0,
+      0,
+      0,
+      0,
+      0,
+      0,
+      0,
+      0,
+      0,
+      ...sizes,
+      ...le(name.length, 2),
+      0,
+      0,
+      ...name,
+    );
+    for (const b of data) out.push(b);
+    central.push(...le(0x02014b50, 4), ...le(20, 2), ...le(20, 2), ...le(0x800, 2), 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, ...sizes);
+    central.push(...le(name.length, 2), 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, ...le(offset, 4), ...name);
+  }
+  const at = out.length;
+  out.push(...central, ...le(0x06054b50, 4), 0, 0, 0, 0, ...le(entries.length, 2), ...le(entries.length, 2));
+  out.push(...le(central.length, 4), ...le(at, 4), 0, 0);
+  return new Uint8Array(out);
+}
+
+const text = (s: string) => new TextEncoder().encode(s);
+const leaf = text("the tide table for the second week\n");
+const deep = zip([["tides/week-2.txt", leaf]]);
+const inner = zip([
+  ["readme.txt", text("an export inside an export\n")],
+  ["archive/deep.zip", deep],
+]);
+const outer = zip([
+  ["notes.txt", text("the outer archive\n")],
+  ["exports/inner.zip", inner],
+]);
+
+describe("nested assets", () => {
+  test("a container's intrinsics list each asset container's own constituents, to any depth", async () => {
+    const [innerH, deepH, leafH] = await Promise.all([blake3Hex(inner), blake3Hex(deep), blake3Hex(leaf)]);
+    const v = (await intrinsicsOf(outer, "application/zip")).value as { constituents: Record<string, unknown>[] };
+    expect(v.constituents[0]).not.toHaveProperty("constituents");
+    expect(v.constituents[1]).toMatchObject({
+      path: "exports/inner.zip",
+      blake3: innerH,
+      kind: "asset",
+      constituents: [
+        { path: "readme.txt", kind: "asset" },
+        { path: "archive/deep.zip", blake3: deepH, constituents: [{ path: "tides/week-2.txt", blake3: leafH, kind: "asset" }] },
+      ],
+    });
+    // an asset container one buffer does not hold is listed, but not opened
+    const most = oneBuffer.most;
+    oneBuffer.most = inner.length - 1;
+    try {
+      const shallow = (await intrinsicsOf(outer, "application/zip")).value as { constituents: Record<string, unknown>[] };
+      expect(shallow.constituents[1]).toMatchObject({ path: "exports/inner.zip", blake3: innerH });
+      expect(shallow.constituents[1]).not.toHaveProperty("constituents");
+    } finally {
+      oneBuffer.most = most;
+    }
+  });
+
+  test("a constituent at any depth is placed, resolved through its containers and found by prefix", async () => {
+    const root = join(scratch(), "keep");
+    expect((await ath(["--json", "instance", "init", root], { env })).code).toBe(0);
+    const work = scratch();
+    writeFileSync(join(work, "outer.zip"), outer);
+    const ing = await ath(["--root", root, "ingest", "outer.zip"], { env, cwd: work });
+    expect(ing.code, ing.stderr).toBe(0);
+    const [outerH, innerH, deepH, leafH] = await Promise.all([blake3Hex(outer), blake3Hex(inner), blake3Hex(deep), blake3Hex(leaf)]);
+    const rec = json<{ record: string | null; within: unknown[] }>(await ath(["--json", "record", leafH.slice(0, 12)], { env, cwd: root }));
+    expect(rec.ok).toBe(true);
+    expect(rec.data.record).toBeNull();
+    expect(rec.data.within).toEqual([{ container: deepH, path: "tides/week-2.txt", kind: "asset" }]);
+    const mid = json<{ within: unknown[] }>(await ath(["--json", "record", deepH], { env, cwd: root }));
+    expect(mid.data.within).toEqual([{ container: innerH, path: "archive/deep.zip", kind: "asset" }]);
+    const top = json<{ within: unknown[] }>(await ath(["--json", "record", innerH], { env, cwd: root }));
+    expect(top.data.within).toEqual([{ container: outerH, path: "exports/inner.zip", kind: "asset" }]);
+    // the leaf's bytes come out of the outer archive's, through two containers without records of their own
+    const out = join(work, "leaf.txt");
+    const res = json<{ artifact: string; mime: string; bytes: number }>(
+      await ath(["--json", "resolve", leafH, "--out", out], { env, cwd: root }),
+    );
+    expect(res.ok, JSON.stringify(res.error)).toBe(true);
+    expect(res.data).toMatchObject({ artifact: leafH, mime: "text/plain", bytes: leaf.length });
+    expect(await Bun.file(out).text()).toBe(new TextDecoder().decode(leaf));
+    // a route by path into the middle container canonicalises to the deepest asset's id
+    const routed = json<{ artifact: string }>(
+      await ath(["--json", "resolve", `ath://${deepH}?path=tides%2Fweek-2.txt`], { env, cwd: root }),
+    );
+    expect(routed.data.artifact).toBe(leafH);
+  });
+});

@@ -15,7 +15,15 @@ export async function zipIntrinsicsOf(src: ByteSource): Promise<IntrinsicsResult
   const entries = await zipEntriesOf(src);
   return {
     facts: {},
-    constituents: entries.map((e) => ({ path: e.path, blake3: e.blake3, kind: "asset", read: e.read, name: e.path.split("/").pop() })),
+    constituents: entries.map((e) => ({
+      path: e.path,
+      blake3: e.blake3,
+      kind: "asset",
+      read: e.read,
+      head: e.head,
+      size: e.size,
+      name: e.path.split("/").pop(),
+    })),
   };
 }
 
@@ -37,7 +45,15 @@ export async function ooxmlIntrinsics(bytes: Uint8Array): Promise<IntrinsicsResu
   const typeOf = ct ? contentTypes(new TextDecoder().decode(ct.read())) : () => undefined;
   const constituents: Constituent[] = entries.map((e) => {
     const asset = /(^|\/)(media|embeddings)\//.test(e.path);
-    const c: Constituent = { path: e.path, blake3: e.blake3, kind: asset ? "asset" : "part", read: e.read, name: e.path.split("/").pop() };
+    const c: Constituent = {
+      path: e.path,
+      blake3: e.blake3,
+      kind: asset ? "asset" : "part",
+      read: e.read,
+      head: e.head,
+      size: e.size,
+      name: e.path.split("/").pop(),
+    };
     if (!asset) {
       const mime = typeOf(e.path);
       c.intrinsics = { ...(mime ? { mime } : {}), bytes: e.read().length };

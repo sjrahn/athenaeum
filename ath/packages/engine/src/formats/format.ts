@@ -22,6 +22,12 @@ export interface Constituent {
   read: () => Uint8Array;
   /** The name the container gives it, to sniff by (§10.1.3). */
   name?: string;
+  /** Its size, where the container says it without decoding it. */
+  size?: number;
+  /** Its first bytes, decoding no more of it than that takes; absent, `read` gives them. */
+  head?: (n: number) => Uint8Array;
+  /** An asset that is itself a container: its own constituents as entries, to any depth (§10.2.1). */
+  constituents?: J[];
 }
 
 /** What an intrinsics op yields: the format's facts (without `op`, `mime`, `bytes`, `encoding`, `constituents`, which
@@ -100,5 +106,12 @@ export function textEncoding(b: Uint8Array): string {
 
 /** A constituent as its container's intrinsics list it: path, hash, kind, then what the format defines. */
 export function constituentEntry(c: Constituent): J {
-  return { path: c.path, blake3: c.blake3, kind: c.kind, ...(c.fields ?? {}), ...(c.intrinsics ? { intrinsics: c.intrinsics } : {}) };
+  return {
+    path: c.path,
+    blake3: c.blake3,
+    kind: c.kind,
+    ...(c.fields ?? {}),
+    ...(c.intrinsics ? { intrinsics: c.intrinsics } : {}),
+    ...(c.constituents?.length ? { constituents: c.constituents } : {}),
+  };
 }

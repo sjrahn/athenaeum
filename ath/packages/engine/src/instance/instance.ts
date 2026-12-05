@@ -8,6 +8,7 @@ import { AthError } from "@ath/kit/errors.ts";
 import { writeAtomic } from "@ath/kit/fs.ts";
 import { CONFIG_FILE } from "@ath/kit/root.ts";
 import type { HostPaths } from "@ath/kit/xdg.ts";
+import type { J } from "../formats/format.ts";
 import { emitRecord, loadRecord, type RecordDoc } from "../record/document.ts";
 import { type InstanceConfig, parseConfig } from "./config.ts";
 
@@ -154,20 +155,28 @@ export interface ContainerRef {
   container: string;
   path: string;
   kind: "asset" | "part";
+  /** An asset that is itself a container: its own constituents, as its container lists them (§10.2.1). */
+  constituents?: J[];
 }
 
-/** Which held containers list each constituent (§7.2.3, §12): derived from the constituents in their intrinsics. */
+type Listed = { path: string; blake3: string; kind: "asset" | "part"; constituents?: Listed[] };
+
+/** Which held containers list each constituent (§7.2.3, §12): derived from the constituents in their intrinsics, and
+ * from the constituents listed under each asset that is itself a container, to any depth. */
 export function containersIndex(i: Instance): Map<string, ContainerRef[]> {
   const out = new Map<string, ContainerRef[]>();
-  for (const h of holdings(i).keys()) {
-    const v = recordView(i, h);
-    const cs = v?.record.intrinsics?.constituents;
-    if (!Array.isArray(cs)) continue;
-    for (const c of cs as { path: string; blake3: string; kind: "asset" | "part" }[]) {
+  const walk = (container: string, cs: Listed[]) => {
+    for (const c of cs) {
       const list = out.get(c.blake3) ?? [];
-      list.push({ container: h, path: c.path, kind: c.kind });
+      const seen = list.some((x) => x.container === container && x.path === c.path);
+      if (!seen) list.push({ container, path: c.path, kind: c.kind, ...(c.constituents ? { constituents: c.constituents as J[] } : {}) });
       out.set(c.blake3, list);
+      if (!seen && Array.isArray(c.constituents)) walk(c.blake3, c.constituents);
     }
+  };
+  for (const h of holdings(i).keys()) {
+    const cs = recordView(i, h)?.record.intrinsics?.constituents;
+    if (Array.isArray(cs)) walk(h, cs as Listed[]);
   }
   return out;
 }

@@ -1,5 +1,5 @@
 intrinsics:
-  op: zip.intrinsics@1
+  op: zip.intrinsics@2
   mime: application/zip
   bytes: 13759
   constituents:

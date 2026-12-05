@@ -3,7 +3,7 @@
 // end-of-central-directory record and each entry's extended sizes and offset. It reads by offset from a source, so an
 // archive larger than one buffer holds is read from its file and never held whole; an entry is hashed as it is
 // decoded, and only an entry one buffer holds can be read whole.
-import { createInflateRaw, inflateRawSync } from "node:zlib";
+import { constants, createInflateRaw, inflateRawSync } from "node:zlib";
 import { AthError } from "@ath/kit/errors.ts";
 import { type ByteSource, bytesSource, oneBuffer } from "@ath/kit/fs.ts";
 import { blake3Hex, blake3Stream } from "@ath/kit/hash.ts";
@@ -185,6 +185,18 @@ async function memberHash(src: ByteSource, e: Entry): Promise<string> {
   return h.digest();
 }
 
+/** An entry's first `n` bytes, decoding only as much as they take: a stored entry read in place, a deflated one
+ * inflated from a prefix of its stream; a zstd entry one buffer does not hold gives nothing. */
+function memberHead(src: ByteSource, e: Entry, n: number): Uint8Array {
+  const want = Math.min(n, e.size);
+  if (e.method === 0) return src.read(dataStart(src, e), want);
+  if (e.method === 8) {
+    const raw = src.read(dataStart(src, e), Math.min(e.compressed, want + 1024));
+    return new Uint8Array(inflateRawSync(raw, { finishFlush: constants.Z_SYNC_FLUSH })).subarray(0, want);
+  }
+  return e.size <= oneBuffer.most ? memberData(src, e).subarray(0, want) : new Uint8Array(0);
+}
+
 export async function zipMembers(bytes: Uint8Array): Promise<MemberBytes[]> {
   const src = bytesSource(bytes);
   const out: MemberBytes[] = [];
@@ -201,6 +213,7 @@ export interface ZipEntry {
   blake3: string;
   size: number;
   read: () => Uint8Array;
+  head: (n: number) => Uint8Array;
 }
 
 /** Every file entry with its hash and size, hashed as it is decoded and decoded again only when read. */
@@ -208,7 +221,13 @@ export async function zipEntriesOf(src: ByteSource): Promise<ZipEntry[]> {
   const out: ZipEntry[] = [];
   for (const e of entriesOf(src)) {
     if (e.path.endsWith("/")) continue;
-    out.push({ path: e.path, blake3: await memberHash(src, e), size: e.size, read: () => memberData(src, e) });
+    out.push({
+      path: e.path,
+      blake3: await memberHash(src, e),
+      size: e.size,
+      read: () => memberData(src, e),
+      head: (n) => memberHead(src, e, n),
+    });
   }
   return out;
 }

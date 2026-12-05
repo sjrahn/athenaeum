@@ -146,7 +146,7 @@ A cycle among bases, a base missing at its path or not at its pinned commit, or 
 | `$XDG_RUNTIME_DIR/athenaeum/athd.sock` | the host daemon's socket (§18.9) |
 | `$XDG_CACHE_HOME/athenaeum/bases/<id>/<commit>/` | a base's tracked files at a pinned commit, materialised to load it (§4.3); always safe to delete |
 
-5.7 **Holdings.** An instance holds the artifacts its records say: every ingested artifact has a record from the moment of ingest (§8.1), and an asset is held through its container's. Which artifacts an instance holds, and where each came from, is answered from the repository alone. The testimony it holds is what the receipts in its stores delivered, answered through the custody index (§18.4); the stores keep the bytes and the testimony themselves.
+5.7 **Holdings.** An instance holds the artifacts its records say: every ingested artifact has a record from the moment of ingest (§8.1), and an asset is held through its container's, an asset of an asset through that, to any depth. Which artifacts an instance holds, and where each came from, is answered from the repository alone. The testimony it holds is what the receipts in its stores delivered, answered through the custody index (§18.4); the stores keep the bytes and the testimony themselves.
 
 ## 6. Lines
 
@@ -215,7 +215,7 @@ A reading's **revision** is `b3:` followed by the first 16 hex digits of the BLA
 
 7.2.1 A **container** is an artifact whose format holds whole files of its own: an archive entry, a package's documents, a message's parts, a mailbox's messages, the payload of a `data:` URI in markup, a recording's tracks. Which formats are containers, how their constituents are named, and which constituents are assets and which parts, is the format's definition (§10.3).
 
-7.2.2 A container's constituents — per constituent, its `path` in the format's own terms, its BLAKE3, its kind, and the fields the format defines for it (a filename, a mediatype, a Message-ID) — are a fact of the container's bytes, listed in its intrinsics. An **asset** is its own artifact: addressable, resolvable and held from the moment its container is ingested, a subject with a record of its own once something is said about it. A **part** is a piece of the container's own rendering plan — a package's document part, a recording's tracks — listed with its own intrinsics and resolvable through its route, but never a subject: nothing is said about a part except through its container, and what it contains is read through the container's hints (§10.6).
+7.2.2 A container's constituents — per constituent, its `path` in the format's own terms, its BLAKE3, its kind, and the fields the format defines for it (a filename, a mediatype, a Message-ID) — are a fact of the container's bytes, listed in its intrinsics. An **asset** is its own artifact: addressable, resolvable and held from the moment its container is ingested — and so is an asset of an asset, to any depth — a subject with a record of its own once something is said about it. A **part** is a piece of the container's own rendering plan — a package's document part, a recording's tracks — listed with its own intrinsics and resolvable through its route, but never a subject: nothing is said about a part except through its container, and what it contains is read through the container's hints (§10.6).
 
 7.2.3 Which containers hold an asset is derived from their constituents (§12). Cite the asset, which outlives the package.
 
@@ -521,7 +521,7 @@ Everything in this section is knowledge of a format's own specification. None of
 
 ### 10.2 Intrinsics
 
-10.2.1 Every `intrinsics` carries `mime`, `bytes` (the size) and, for text, `encoding`. A container's lists its constituents (§10.3): a part with its own intrinsics inline — a track's codec, frame size and duration, a package part's mime and size; an asset with its path, its hash and what the container says of it, its intrinsics latching on its own record. Each format adds what its specification defines:
+10.2.1 Every `intrinsics` carries `mime`, `bytes` (the size) and, for text, `encoding`. A container's lists its constituents (§10.3): a part with its own intrinsics inline — a track's codec, frame size and duration, a package part's mime and size; an asset with its path, its hash and what the container says of it, its intrinsics latching on its own record; an asset that is itself a container lists its own constituents under its entry, and so on to any depth. An asset that recurs among the containers holding it, or that is too large for the reader to take whole, is listed without its own constituents until it is ingested alone. Each format adds what its specification defines:
 
 | format | beyond mime, size, encoding |
 |---|---|

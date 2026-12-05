@@ -24,7 +24,15 @@ export async function epubIntrinsics(bytes: Uint8Array): Promise<IntrinsicsResul
   const constituents: Constituent[] = entries.map((e) => {
     const mime = types.get(e.path);
     const asset = !!mime && /^(image|audio|video)\//.test(mime);
-    const c: Constituent = { path: e.path, blake3: e.blake3, kind: asset ? "asset" : "part", read: e.read, name: e.path.split("/").pop() };
+    const c: Constituent = {
+      path: e.path,
+      blake3: e.blake3,
+      kind: asset ? "asset" : "part",
+      read: e.read,
+      head: e.head,
+      size: e.size,
+      name: e.path.split("/").pop(),
+    };
     if (asset) c.fields = { mime: mime! };
     else c.intrinsics = { ...(mime ? { mime } : {}), bytes: e.read().length };
     return c;
