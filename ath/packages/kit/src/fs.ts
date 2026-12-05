@@ -48,6 +48,39 @@ export const ensureDir = (p: string) => mkdirSync(p, { recursive: true });
  * ever streamed. An object so a test can lower it rather than write a file of four gigabytes. */
 export const oneBuffer = { most: 2 ** 32 - 1 };
 
+/** Bytes read by offset: an artifact in memory, or one on disk too large to hold whole. */
+export interface ByteSource {
+  size: number;
+  read(offset: number, length: number): Uint8Array;
+}
+
+export const bytesSource = (b: Uint8Array): ByteSource => ({
+  size: b.length,
+  read: (offset, length) => b.subarray(offset, offset + length),
+});
+
+/** A file read by offset, opened for each read, so what reads it later holds no descriptor. */
+export function fileSource(path: string, size: number): ByteSource {
+  return {
+    size,
+    read(offset, length) {
+      const fd = openSync(path, "r");
+      try {
+        const buf = new Uint8Array(length);
+        let got = 0;
+        while (got < length) {
+          const r = readSync(fd, buf, got, length - got, offset + got);
+          if (r === 0) break;
+          got += r;
+        }
+        return buf.subarray(0, got);
+      } finally {
+        closeSync(fd);
+      }
+    },
+  };
+}
+
 /** The first `n` bytes of a file, or all of it when it is shorter. */
 export function readHead(path: string, n: number): Uint8Array {
   const fd = openSync(path, "r");

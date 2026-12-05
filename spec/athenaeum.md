@@ -547,7 +547,7 @@ Everything in this section is knowledge of a format's own specification. None of
 
 | container | assets | parts | `path` |
 |---|---|---|---|
-| zip | every file entry (stored, deflate, zstd); a ZIP64 archive is refused | — | the entry name |
+| zip | every file entry (stored, deflate, zstd), ZIP64 included | — | the entry name |
 | epub | the images, audio and video the package lists | the package document, the content documents, the navigation, stylesheets and fonts | the entry name |
 | ooxml (docx, xlsx, pptx) | every entry under a `media/` or `embeddings/` directory | every other package part | the entry name |
 | rfc822 | every leaf part with a filename or an attachment disposition, and every nested message, decoded from its transfer encoding | the body parts and their multipart wrappers | the MIME part path (`1.2`, `3`) |

@@ -2,10 +2,21 @@
 // its surface or hint ops, its container role and its intrinsics op; importing it registers them and the surface
 // and hint ops. `intrinsicsOf` is a record's `intrinsics` (§8.2.1): the op, mime, size, encoding for text, the
 // format's facts, then its constituents.
+import { fileSource } from "@ath/kit/fs.ts";
 import { csvIntrinsics } from "./csv/intrinsics.ts";
 import "./csv/parse.ts";
 import { epubIntrinsics } from "./epub/intrinsics.ts";
-import { type Constituent, constituentEntry, type Format, formatOf, intrinsicsOp, type J, registerFormat, textEncoding } from "./format.ts";
+import {
+  type Constituent,
+  constituentEntry,
+  type Format,
+  formatOf,
+  type IntrinsicsResult,
+  intrinsicsOp,
+  type J,
+  registerFormat,
+  textEncoding,
+} from "./format.ts";
 import { htmlIntrinsics } from "./html/intrinsics.ts";
 import "./html/text.ts";
 import { rasterIntrinsics } from "./image/image.ts";
@@ -21,7 +32,7 @@ import "./pdf/words.ts";
 import "./text/text.ts";
 import "./vcard/vcard.ts";
 import "./yaml/yaml.ts";
-import { ooxmlIntrinsics, zipIntrinsics } from "./zip/intrinsics.ts";
+import { ooxmlIntrinsics, zipIntrinsics, zipIntrinsicsOf } from "./zip/intrinsics.ts";
 
 export { type Hint, hintAt, type Op, opNamed, opNames, opProblem, Parses, parseOpRef, surfaceAt, type Unit } from "./ops.ts";
 
@@ -222,6 +233,7 @@ const FORMATS: Format[] = [
     container: "assets",
     version: 1,
     intrinsics: zipIntrinsics,
+    fromSource: zipIntrinsicsOf,
   },
   { name: "bytes", mimes: [], axes: [], physical: [], ops: [], container: null, version: 1, intrinsics: () => ({ facts: {} }) },
 ];
@@ -237,21 +249,26 @@ export interface Projection {
 /** What the format defines about these bytes (§8.2.1, §10.2): the record's `intrinsics` and the constituents. */
 export async function intrinsicsOf(bytes: Uint8Array, mime: string): Promise<Projection> {
   const format = formatOf(mime);
-  const r = await format.intrinsics(bytes, mime);
+  return project(format, mime, bytes.length, await format.intrinsics(bytes, mime));
+}
+
+/** The projection of an artifact too large to read whole, from its file: by its format's reader over bytes read by
+ * offset where it has one, from mime and size alone where the format defines nothing more (§10.4.4); null where the
+ * format's reader takes its bytes whole. */
+export async function intrinsicsOfFile(path: string, size: number, mime: string): Promise<Projection | null> {
+  const format = formatOf(mime);
+  if (format.name === "bytes") return { value: { op: intrinsicsOp(format), mime, bytes: size }, constituents: [], format };
+  if (!format.fromSource) return null;
+  return project(format, mime, size, await format.fromSource(fileSource(path, size), mime));
+}
+
+function project(format: Format, mime: string, size: number, r: IntrinsicsResult): Projection {
   const constituents = r.constituents ?? [];
-  const value: J = { op: intrinsicsOp(format), mime, bytes: bytes.length };
+  const value: J = { op: intrinsicsOp(format), mime, bytes: size };
   if (r.encoding) value.encoding = r.encoding;
   Object.assign(value, r.facts);
   if (constituents.length) value.constituents = constituents.map(constituentEntry);
   return { value, constituents, format };
-}
-
-/** The projection of an artifact too large to read whole, from its mime and size alone — only where its format defines
- * nothing more from its bytes (§10.4.4); null where the format has a reader, which needs the bytes. */
-export function opaqueIntrinsics(mime: string, size: number): Projection | null {
-  const format = formatOf(mime);
-  if (format.name !== "bytes") return null;
-  return { value: { op: intrinsicsOp(format), mime, bytes: size }, constituents: [], format };
 }
 
 export { type Format, formatNamed, formatOf, formats, intrinsicsOp, parseIntrinsicsOp } from "./format.ts";

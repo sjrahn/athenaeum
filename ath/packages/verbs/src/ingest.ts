@@ -11,15 +11,16 @@ import { existsSync, readdirSync, readFileSync, statSync } from "node:fs";
 import { basename, dirname, join, relative, resolve, sep } from "node:path";
 import { defineContract, z } from "@ath/contracts";
 import { applies, type Labels, tagsMatch } from "@ath/custody";
-import { formatOf, intrinsicsOf, opaqueIntrinsics, type Projection } from "@ath/engine/formats/index.ts";
-import { sniffMime } from "@ath/engine/formats/sniff.ts";
+import { formatOf, intrinsicsOf, intrinsicsOfFile, type Projection } from "@ath/engine/formats/index.ts";
+import { sniffMime, zipKindFrom } from "@ath/engine/formats/sniff.ts";
+import { zipNames } from "@ath/engine/formats/zip/roster.ts";
 import { ownRecord, recordPath, recordView, writeRecord } from "@ath/engine/instance/instance.ts";
 import type { RecordDoc } from "@ath/engine/record/document.ts";
 import { admit, isOriginOf, originOf, parseTestimony, receiptBytes } from "@ath/engine/testimony/testimony.ts";
 import { canonicalJson } from "@ath/kit/canonical.ts";
 import { defineCommand } from "@ath/kit/define.ts";
 import { AthError } from "@ath/kit/errors.ts";
-import { oneBuffer, readHead } from "@ath/kit/fs.ts";
+import { fileSource, oneBuffer, readHead } from "@ath/kit/fs.ts";
 import { blake3File, blake3Hex } from "@ath/kit/hash.ts";
 import { fileTestimony, observationOf } from "@ath/scanner/testimony.ts";
 import { custodyIndex, instanceOf } from "./context.ts";
@@ -146,8 +147,11 @@ export const ingestCommand = defineCommand({
         if (!held) {
           // a streamed artifact is sniffed from its head, and held only where its format defines nothing more from
           // its bytes: a format's reader takes them whole
-          const sniffed = sniffMime(bytes ?? readHead(f, SNIFF_HEAD), name);
-          projection = bytes ? await intrinsicsOf(bytes, sniffed) : opaqueIntrinsics(sniffed, size);
+          const head = bytes ?? readHead(f, SNIFF_HEAD);
+          let sniffed = sniffMime(head, name);
+          // a zip's kind is in its central directory, at its end: read there, not from the head
+          if (!bytes && sniffed === "application/zip") sniffed = zipKindFrom(zipNames(fileSource(f, size)), head);
+          projection = bytes ? await intrinsicsOf(bytes, sniffed) : await intrinsicsOfFile(f, size, sniffed);
           if (!projection) {
             results.push({
               file: shown,

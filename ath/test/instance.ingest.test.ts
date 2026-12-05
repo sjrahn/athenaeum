@@ -194,11 +194,12 @@ describe("ingest", () => {
     expect((await ath(["ingest", "sign.jpg"], { env, cwd: work })).code).toBe(78);
   });
 
-  test("an artifact past what one buffer holds is streamed: held where its format reads nothing, refused where a reader needs it whole", async () => {
+  test("an artifact past what one buffer holds is streamed: held where its format reads nothing, a zip read from its file, refused where a reader needs it whole", async () => {
     const root = await init(join(scratch(), "large"));
     const h = scratch();
     const own = { ...env, XDG_DATA_HOME: join(h, "data"), XDG_STATE_HOME: join(h, "state"), XDG_CONFIG_HOME: join(h, "config") };
-    const work = stage("drive-folder.zip");
+    const work = stage("drive-folder.zip", "procedure.pdf");
+    const zipWhole = await intrinsicsOf(new Uint8Array(readFileSync(join(work, "drive-folder.zip"))), "application/zip");
     // binary with no reader: control bytes throughout, no signature, no extension that names a format
     const blob = new Uint8Array(6000).map((_, i) => (i * 7) % 9);
     writeFileSync(join(work, "dump.bin"), blob);
@@ -217,12 +218,18 @@ describe("ingest", () => {
       expect(new Uint8Array(readFileSync(placed))).toEqual(blob);
       expect(statSync(placed).mode & 0o777).toBe(0o444);
 
-      // a zip's reader takes it whole: refused before anything of it is placed
+      // a zip is read by offset from its file: the projection a whole read gives, constituents and all
       const z = await ath(["--json", "--root", root, "ingest", "drive-folder.zip"], { env: own, cwd: work });
-      expect(z.code).toBe(73);
-      expect(json<never>(z).error!.message).toContain("the zip reader takes an artifact whole");
-      expect(existsSync(join(root, "corpus/records/da"))).toBe(false);
-      expect(existsSync(join(hostPaths(own).data, "artifacts", "da", ZIP))).toBe(false);
+      expect(z.code, z.stdout).toBe(0);
+      const zrec = loadRecord(readFileSync(join(root, "corpus/records/da", `${ZIP}.yaml`), "utf8"));
+      expect(zrec.intrinsics).toEqual(zipWhole.value);
+      expect(existsSync(join(hostPaths(own).data, "artifacts", "da", ZIP))).toBe(true);
+
+      // a PDF's reader takes it whole: refused before anything of it is placed
+      const p = await ath(["--json", "--root", root, "ingest", "procedure.pdf"], { env: own, cwd: work });
+      expect(p.code).toBe(73);
+      expect(json<never>(p).error!.message).toContain("the pdf reader takes an artifact whole");
+      expect(existsSync(join(root, "corpus/records/5e"))).toBe(false);
     } finally {
       oneBuffer.most = was;
     }

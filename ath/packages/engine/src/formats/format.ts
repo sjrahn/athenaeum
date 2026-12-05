@@ -2,7 +2,9 @@
 // and which are physical, its surface or hint ops, whether it is a container, and its intrinsics op. Nothing here
 // says what data means. A format with no row is held and addressable at `whole` only, and its intrinsics op is
 // `bytes.intrinsics@1` (§10.4.4).
+
 import { AthError } from "@ath/kit/errors.ts";
+import type { ByteSource } from "@ath/kit/fs.ts";
 
 export type J = Record<string, unknown>;
 export type FormatClass = "rendered" | "structured";
@@ -44,6 +46,9 @@ export interface Format {
   /** Its intrinsics op's version; the op is `<name>.intrinsics@<version>` (§10.2.4). */
   version: number;
   intrinsics(bytes: Uint8Array, mime: string): Promise<IntrinsicsResult> | IntrinsicsResult;
+  /** The same op over bytes read by offset, for an artifact larger than one buffer holds; a format without it takes
+   * its bytes whole. */
+  fromSource?(src: ByteSource, mime: string): Promise<IntrinsicsResult>;
 }
 
 const byMime = new Map<string, Format>();

@@ -34,6 +34,11 @@ function zipKind(b: Uint8Array): string {
   } catch {
     return "application/zip";
   }
+  return zipKindFrom(names, b);
+}
+
+/** A zip's kind from its entry names and its first bytes, where the OCF mimetype member is stored. */
+export function zipKindFrom(names: readonly string[], b: Uint8Array): string {
   if (names.includes("mimetype") && names.includes("META-INF/container.xml")) {
     // the OCF mimetype member is stored first, uncompressed: its content sits right after the local header
     const nameLen = b[26]! | (b[27]! << 8);

@@ -2,12 +2,17 @@
 // entry an asset at its entry name. An OOXML package (docx, xlsx, pptx): every entry under a `media/` or
 // `embeddings/` directory an asset; every other package part a part, with its content type from
 // `[Content_Types].xml` and its size.
+
+import { type ByteSource, bytesSource } from "@ath/kit/fs.ts";
 import { DomUtils, parseDocument } from "htmlparser2";
 import type { Constituent, IntrinsicsResult } from "../format.ts";
-import { zipEntries } from "./roster.ts";
+import { zipEntries, zipEntriesOf } from "./roster.ts";
 
-export async function zipIntrinsics(bytes: Uint8Array): Promise<IntrinsicsResult> {
-  const entries = await zipEntries(bytes);
+export const zipIntrinsics = (bytes: Uint8Array): Promise<IntrinsicsResult> => zipIntrinsicsOf(bytesSource(bytes));
+
+/** A zip read by offset: in memory, or from its file when one buffer does not hold it. */
+export async function zipIntrinsicsOf(src: ByteSource): Promise<IntrinsicsResult> {
+  const entries = await zipEntriesOf(src);
   return {
     facts: {},
     constituents: entries.map((e) => ({ path: e.path, blake3: e.blake3, kind: "asset", read: e.read, name: e.path.split("/").pop() })),
