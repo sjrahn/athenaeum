@@ -21,7 +21,15 @@ import {
   type Tree,
 } from "@ath/custody";
 import { entityView } from "@ath/engine/graph/entity.ts";
-import { chain, containersIndex, entityNames, type Instance, ownRecords, recordView } from "@ath/engine/instance/instance.ts";
+import {
+  type ContainerRef,
+  chain,
+  containersIndex,
+  entityNames,
+  type Instance,
+  ownRecords,
+  recordView,
+} from "@ath/engine/instance/instance.ts";
 import { refinesChain } from "@ath/engine/vocab/load.ts";
 import type { Vocabulary } from "@ath/engine/vocab/terms.ts";
 import { AthError } from "@ath/kit/errors.ts";
@@ -86,10 +94,21 @@ export function openSites(ctx: KitCtx, inst: Instance, index?: CustodyIndex): Si
   };
 }
 
+const indexes = new WeakMap<Sites, Map<string, ContainerRef[]>>();
+/** The containers index of the instance the sites were opened for, read once for the command that opened them. */
+export function containersOf(s: Sites): Map<string, ContainerRef[]> {
+  let c = indexes.get(s);
+  if (!c) {
+    c = containersIndex(s.inst);
+    indexes.set(s, c);
+  }
+  return c;
+}
+
 /** Every copy the index believes in for a hash, as policies count them: direct, hardlinked (sharing the observed file's
  * storage), and through every container that holds it, transitively. A copy on a store no instance of the chain
  * declares is not counted. */
-export function copyViews(s: Sites, hash: string, tree: Tree, containers = containersIndex(s.inst), seen = new Set<string>()): CopyView[] {
+export function copyViews(s: Sites, hash: string, tree: Tree, containers = containersOf(s), seen = new Set<string>()): CopyView[] {
   seen.add(hash);
   const out: CopyView[] = [];
   for (const c of s.index.copies(hash)) {
@@ -160,7 +179,7 @@ export const testimonyLabels = (size: number): Labels => ({ shapes: [], origins:
 /** Everything the instance pointed at holds, with labels and copies: its records' artifacts, and every testimony its
  * receipts delivered, the receipts among them (§5.7). */
 export async function holdingsOf(s: Sites, vocab: Vocabulary, shapeOf: (h: string) => Promise<string | null>): Promise<Holding[]> {
-  const containers = containersIndex(s.inst);
+  const containers = containersOf(s);
   const kinds = citingKinds(s.inst);
   const out: Holding[] = [];
   for (const hash of ownRecords(s.inst)) {
