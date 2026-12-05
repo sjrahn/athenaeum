@@ -181,11 +181,14 @@ export const testimonyLabels = (size: number): Labels => ({ shapes: [], origins:
 export async function holdingsOf(s: Sites, vocab: Vocabulary, shapeOf: (h: string) => Promise<string | null>): Promise<Holding[]> {
   const containers = containersOf(s);
   const kinds = citingKinds(s.inst);
+  // telling an artifact's shape reads its bytes and runs the shapes' selectors over them; only a policy that selects
+  // by shape reads the label, so where none does, no holding is classified
+  const byShape = s.policies.some((p) => p.select.shape !== undefined);
   const out: Holding[] = [];
   for (const hash of ownRecords(s.inst)) {
     let shape: string | null = null;
     try {
-      shape = await shapeOf(hash);
+      if (byShape) shape = await shapeOf(hash);
     } catch {
       // a shape is a label only where it can be told; an unresolvable artifact is still kept
     }
