@@ -521,7 +521,7 @@ Everything in this section is knowledge of a format's own specification. None of
 
 ### 10.2 Intrinsics
 
-10.2.1 Every `intrinsics` carries `mime`, `bytes` (the size) and, for text, `encoding`. A container's lists its constituents (§10.3): a part with its own intrinsics inline — a track's codec, frame size and duration, a package part's mime and size; an asset with its path, its hash and what the container says of it, its intrinsics latching on its own record; an asset that is itself a container lists its own constituents under its entry, and so on to any depth. An asset that recurs among the containers holding it, or that is too large for the reader to take whole, is listed without its own constituents until it is ingested alone. Each format adds what its specification defines:
+10.2.1 Every `intrinsics` carries `mime`, `bytes` (the size) and, for text, `encoding`. A container's lists its constituents (§10.3): a part with its own intrinsics inline — a track's codec, frame size and duration, a package part's mime and size; an asset with its path, its hash and what the container says of it, its intrinsics latching on its own record; an asset that is itself a container lists its own constituents under its entry, and so on to any depth. An asset that recurs among the containers holding it, that is too large for the reader to take whole, or that its reader cannot read, is listed without its own constituents until it is ingested alone. Each format adds what its specification defines:
 
 | format | beyond mime, size, encoding |
 |---|---|

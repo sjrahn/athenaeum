@@ -1,9 +1,11 @@
 // records.ts — reading and keeping records (spec §19.5): `holdings`, `record`, `provenance`, `show`, `sort`, `sweep`.
 // A subject is named by its full hash or by a prefix of 8 or more digits that names one artifact the chain holds.
-import { readFileSync } from "node:fs";
+import { readFileSync, statSync } from "node:fs";
 import { relative } from "node:path";
 import { defineContract, z } from "@ath/contracts";
-import { formatOf, intrinsicsOf, intrinsicsOp, parseIntrinsicsOp } from "@ath/engine/formats/index.ts";
+import type { LocalStore } from "@ath/custody";
+import type { J } from "@ath/engine/formats/format.ts";
+import { formatOf, intrinsicsOf, intrinsicsOfFile, intrinsicsOp, parseIntrinsicsOp } from "@ath/engine/formats/index.ts";
 import { isEntityName, ownEntity, serializeEntity, writeEntity } from "@ath/engine/graph/entity.ts";
 import {
   chain,
@@ -24,6 +26,9 @@ import { nextNeeds, stageOf } from "@ath/engine/record/stage.ts";
 import { type ProvenanceStep, provenance } from "@ath/engine/testimony/testimony.ts";
 import { defineCommand } from "@ath/kit/define.ts";
 import { AthError } from "@ath/kit/errors.ts";
+import { progressOf } from "@ath/kit/events.ts";
+import { oneBuffer } from "@ath/kit/fs.ts";
+import { blake3File } from "@ath/kit/hash.ts";
 import type { Io } from "@ath/kit/io.ts";
 import { custodyIndex, instanceOf, localStore } from "./context.ts";
 
@@ -197,6 +202,21 @@ export const recordCommand = defineCommand({
   },
 });
 
+/** An artifact's intrinsics read afresh from this host's copy, verified against its hash first: whole where one buffer
+ * holds it, else by offset from its file where its format reads that way; or why it cannot be. */
+async function reproject(store: LocalStore, hash: string, mime: string): Promise<J | string> {
+  if (!store.has("artifacts", hash)) return "unavailable on this host";
+  const p = store.path("artifacts", hash);
+  const size = statSync(p).size;
+  if (size <= oneBuffer.most) {
+    const bytes = await store.get("artifacts", hash);
+    return bytes ? (await intrinsicsOf(bytes, mime)).value : "unavailable on this host";
+  }
+  if ((await blake3File(p)).blake3 !== hash) throw new AthError("CONFLICT", `the local copy of ${hash} is corrupt`);
+  const v = await intrinsicsOfFile(p, size, mime);
+  return v ? v.value : `the ${formatOf(mime).name} reader takes an artifact whole, and at ${size} bytes this one is past one buffer`;
+}
+
 // ── provenance ──────────────────────────────────────────────────────────────────────────────────────────────────────
 
 const step: z.ZodType<ProvenanceStep> = z.lazy(() =>
@@ -322,17 +342,25 @@ export const sweepCommand = defineCommand({
       const was = parseIntrinsicsOp(from);
       const now = parseIntrinsicsOp(want)!;
       if (was && was.name === now.name && was.version >= now.version) continue;
-      const row: (typeof out)[number] = { hash: h, from, to: want, done: false };
-      if (!a.stale) {
-        const bytes = await store.get("artifacts", h);
-        if (!bytes) row.reason = "unavailable on this host";
+      out.push({ hash: h, from, to: want, done: false });
+    }
+    if (a.stale) return { data: { stale: out } };
+    // each record on its own: one the reader cannot project is named with why, and the sweep goes on
+    const progress = progressOf(ctx.events, "sweep", out.length);
+    for (const row of out) {
+      progress(row.hash);
+      const r = ownRecord(inst, row.hash)!;
+      try {
+        const v = await reproject(store, row.hash, String(r.intrinsics!.mime));
+        if (typeof v === "string") row.reason = v;
         else {
-          r.intrinsics = (await intrinsicsOf(bytes, String(r.intrinsics.mime))).value;
-          writeRecord(inst, h, r);
+          writeRecord(inst, row.hash, { ...r, intrinsics: v });
           row.done = true;
         }
+      } catch (e) {
+        row.reason = (e as Error).message;
+        ctx.events.emit({ kind: "sweep", level: "warn", msg: `${row.hash}: ${row.reason}` });
       }
-      out.push(row);
     }
     return { data: { stale: out } };
   },

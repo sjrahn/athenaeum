@@ -271,19 +271,25 @@ const PEEK = 64 * 1024;
 const MOST_DEPTH = 32;
 
 /** Every asset that is itself a container gets its own constituents, read from its bytes, to any depth (§7.2.2,
- * §10.2.1): an asset one buffer does not hold, or one that recurs among those holding it, is listed without them. */
+ * §10.2.1). An asset one buffer does not hold, one that recurs among those holding it, and one its format's reader
+ * cannot read — a truncated archive among a mailbox's attachments, a page too large to decode — is listed without
+ * them: what is wrong with an asset is for its own record to say once it is ingested alone, not its container's. */
 async function nest(cs: Constituent[], above: ReadonlySet<string>): Promise<void> {
   if (above.size >= MOST_DEPTH) return;
   for (const c of cs) {
     if (c.kind !== "asset" || above.has(c.blake3) || (c.size ?? 0) > oneBuffer.most) continue;
-    const peek = c.head ? c.head(PEEK) : c.read().subarray(0, PEEK);
-    if (!holdsAssets(formatOf(sniffMime(peek, c.name)))) continue;
-    const bytes = c.read();
-    const mime = sniffMime(bytes, c.name);
-    const inner = formatOf(mime);
-    if (!holdsAssets(inner)) continue;
-    const r = await inner.intrinsics(bytes, mime);
-    const own = r.constituents ?? [];
+    let own: Constituent[];
+    try {
+      const peek = c.head ? c.head(PEEK) : c.read().subarray(0, PEEK);
+      if (!holdsAssets(formatOf(sniffMime(peek, c.name)))) continue;
+      const bytes = c.read();
+      const mime = sniffMime(bytes, c.name);
+      const inner = formatOf(mime);
+      if (!holdsAssets(inner)) continue;
+      own = (await inner.intrinsics(bytes, mime)).constituents ?? [];
+    } catch {
+      continue;
+    }
     await nest(own, new Set([...above, c.blake3]));
     if (own.length) c.constituents = own.map(constituentEntry);
   }

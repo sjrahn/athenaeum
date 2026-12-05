@@ -1,6 +1,6 @@
 // zip64.test.ts — the zip reader over ZIP64 (spec §10.3.1): the ZIP64 end-of-central-directory record and locator,
 // each entry's extended sizes and offset, read from memory and by offset from a file alike; entries past the chunk
-// the reader decodes at once hashed as they stream, stored and deflated; a saturated record without its locator, or
+// the reader decodes at once hashed as they stream, stored, deflated and zstd; a saturated record without its locator, or
 // an entry without its extended field, refused.
 import { describe, expect, test } from "bun:test";
 import { writeFileSync } from "node:fs";
@@ -9,14 +9,14 @@ import { deflateRawSync } from "node:zlib";
 import { intrinsicsOf, intrinsicsOfFile } from "@ath/engine/formats/index.ts";
 import { sniffMime } from "@ath/engine/formats/sniff.ts";
 import { zipEntries, zipEntriesOf } from "@ath/engine/formats/zip/roster.ts";
-import { fileSource } from "@ath/kit/fs.ts";
+import { fileSource, oneBuffer } from "@ath/kit/fs.ts";
 import { blake3Hex } from "@ath/kit/hash.ts";
 import { scratch } from "./harness.ts";
 
 interface Member {
   path: string;
   data: Uint8Array;
-  method: 0 | 8;
+  method: 0 | 8 | 93;
 }
 
 const le = (n: number, bytes: number): number[] => {
@@ -34,7 +34,7 @@ function archive(members: Member[], o: { plain?: boolean; noLocator?: boolean; n
   const enc = new TextEncoder();
   for (const m of members) {
     const name = enc.encode(m.path);
-    const body = m.method === 8 ? new Uint8Array(deflateRawSync(m.data)) : m.data;
+    const body = m.method === 8 ? new Uint8Array(deflateRawSync(m.data)) : m.method === 93 ? Bun.zstdCompressSync(m.data) : m.data;
     const offset = out.length;
     const z64 = !o.plain && !o.noExtra;
     const extra = z64 ? [...le(1, 2), ...le(24, 2), ...le(m.data.length, 8), ...le(body.length, 8), ...le(offset, 8)] : [];
@@ -72,6 +72,7 @@ describe("ZIP64", () => {
       { path: "notes/second.txt", data: text("the second entry, deflated\n".repeat(40)), method: 8 },
       { path: "video/stored.bin", data: big, method: 0 },
       { path: "video/deflated.bin", data: big, method: 8 },
+      { path: "video/zstd.bin", data: big, method: 93 },
     ];
     const zip = archive(members);
     const want = await Promise.all(members.map(async (m) => ({ path: m.path, blake3: await blake3Hex(m.data), size: m.data.length })));
@@ -83,6 +84,16 @@ describe("ZIP64", () => {
     const disk = await zipEntriesOf(fileSource(f, zip.length));
     expect(disk.map((e) => ({ path: e.path, blake3: e.blake3, size: e.size }))).toEqual(want);
     expect(disk[3]!.read()).toEqual(big);
+    // an entry past what one buffer holds is still hashed as it streams, whatever its method, so the archive is listed
+    const most = oneBuffer.most;
+    oneBuffer.most = 1000;
+    try {
+      const past = await zipEntriesOf(fileSource(f, zip.length));
+      expect(past.map((e) => ({ path: e.path, blake3: e.blake3, size: e.size }))).toEqual(want);
+      expect(() => past[4]!.read()).toThrow("never read whole");
+    } finally {
+      oneBuffer.most = most;
+    }
     // the same projection whether the archive is read whole or by offset from its file
     expect(sniffMime(zip, "export.zip")).toBe("application/zip");
     expect((await intrinsicsOfFile(f, zip.length, "application/zip"))!.value).toEqual((await intrinsicsOf(zip, "application/zip")).value);

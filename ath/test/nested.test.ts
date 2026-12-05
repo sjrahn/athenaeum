@@ -1,11 +1,13 @@
 // nested.test.ts — assets of assets, held to any depth (spec §5.7, §7.2.2, §10.2.1): a container's intrinsics list
 // under each asset that is itself a container its own constituents, and so on down; the containers index finds a
 // constituent at every depth, so `record` places it, `resolve` reads it through the chain of containers, and its
-// prefix resolves; an asset too large for one buffer is listed without its own constituents.
+// prefix resolves; an asset too large for one buffer, or one its reader cannot read, is listed without its own
+// constituents; sweep rewrites each stale record on its own and names one it cannot project.
 import { describe, expect, test } from "bun:test";
-import { writeFileSync } from "node:fs";
+import { readFileSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { intrinsicsOf } from "@ath/engine/formats/index.ts";
+import { emitRecord, loadRecord } from "@ath/engine/record/document.ts";
 import { oneBuffer } from "@ath/kit/fs.ts";
 import { blake3Hex } from "@ath/kit/hash.ts";
 import { ath, scratch } from "./harness.ts";
@@ -91,6 +93,16 @@ describe("nested assets", () => {
     } finally {
       oneBuffer.most = most;
     }
+    // an attachment that names itself an archive but is truncated is listed, and the rest of its container with it
+    const broken = deep.subarray(0, deep.length - 22);
+    const mixed = zip([
+      ["mail/broken.zip", broken],
+      ["mail/inner.zip", inner],
+    ]);
+    const m = (await intrinsicsOf(mixed, "application/zip")).value as { constituents: Record<string, unknown>[] };
+    expect(m.constituents[0]).toMatchObject({ path: "mail/broken.zip", blake3: await blake3Hex(broken), kind: "asset" });
+    expect(m.constituents[0]).not.toHaveProperty("constituents");
+    expect(m.constituents[1]!.constituents).toHaveLength(2);
   });
 
   test("a constituent at any depth is placed, resolved through its containers and found by prefix", async () => {
@@ -122,5 +134,29 @@ describe("nested assets", () => {
       await ath(["--json", "resolve", `ath://${deepH}?path=tides%2Fweek-2.txt`], { env, cwd: root }),
     );
     expect(routed.data.artifact).toBe(leafH);
+  });
+
+  test("sweep rewrites each stale record on its own, and names one its reader cannot project", async () => {
+    const root = join(scratch(), "keep");
+    expect((await ath(["--json", "instance", "init", root], { env })).code).toBe(0);
+    const work = scratch();
+    writeFileSync(join(work, "outer.zip"), outer);
+    writeFileSync(join(work, "notes.txt"), "not an archive at all\n");
+    expect((await ath(["--root", root, "ingest", "outer.zip", "notes.txt"], { env, cwd: work })).code).toBe(0);
+    const [outerH, notesH] = await Promise.all([blake3Hex(outer), blake3Hex(new TextEncoder().encode("not an archive at all\n"))]);
+    const at = (h: string) => join(root, "corpus/records", h.slice(0, 2), `${h}.yaml`);
+    const good = readFileSync(at(outerH), "utf8");
+    writeFileSync(at(outerH), good.replace("zip.intrinsics@2", "zip.intrinsics@1"));
+    // a record that says a zip, of bytes that are none: its reader fails, sorted before the good one or after
+    const doc = loadRecord(readFileSync(at(notesH), "utf8"));
+    writeFileSync(at(notesH), emitRecord({ ...doc, intrinsics: { op: "zip.intrinsics@1", mime: "application/zip", bytes: 22 } }));
+    const r = await ath(["--json", "sweep"], { env, cwd: root });
+    const swept = json<{ stale: { hash: string; done: boolean; reason?: string }[] }>(r);
+    expect(swept.ok).toBe(true);
+    const by = new Map(swept.data.stale.map((s) => [s.hash, s]));
+    expect(by.get(outerH)).toMatchObject({ done: true });
+    expect(by.get(notesH)).toMatchObject({ done: false, reason: expect.stringContaining("end-of-central-directory") });
+    expect(r.stderr).toContain(notesH);
+    expect(readFileSync(at(outerH), "utf8")).toBe(good);
   });
 });

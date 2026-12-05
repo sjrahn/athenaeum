@@ -3,7 +3,7 @@
 // end-of-central-directory record and each entry's extended sizes and offset. It reads by offset from a source, so an
 // archive larger than one buffer holds is read from its file and never held whole; an entry is hashed as it is
 // decoded, and only an entry one buffer holds can be read whole.
-import { constants, createInflateRaw, inflateRawSync } from "node:zlib";
+import { constants, createInflateRaw, createZstdDecompress, inflateRawSync } from "node:zlib";
 import { AthError } from "@ath/kit/errors.ts";
 import { type ByteSource, bytesSource, oneBuffer } from "@ath/kit/fs.ts";
 import { blake3Hex, blake3Stream } from "@ath/kit/hash.ts";
@@ -131,7 +131,7 @@ function memberData(src: ByteSource, e: Entry): Uint8Array {
   if (Math.max(e.size, e.compressed) > Math.max(oneBuffer.most, CHUNK))
     throw new AthError(
       "CONFLICT",
-      `zip: ${e.path} is ${e.size} bytes, past the ${oneBuffer.most} one buffer holds; it is hashed, never read whole`,
+      `zip: ${e.path} is ${e.size} bytes, past the ${oneBuffer.most} one buffer holds, and is never read whole`,
     );
   const raw = src.read(dataStart(src, e), e.compressed);
   let data: Uint8Array;
@@ -152,10 +152,11 @@ function memberData(src: ByteSource, e: Entry): Uint8Array {
   return data;
 }
 
-/** An entry's BLAKE3: a small entry decoded whole, a larger stored or deflated one streamed a chunk at a time. */
+/** An entry's BLAKE3: a small entry decoded whole, a larger one — stored, deflated or zstd — streamed a chunk at a
+ * time, at any size. */
 async function memberHash(src: ByteSource, e: Entry): Promise<string> {
-  if (e.size <= CHUNK || e.method === 93) return blake3Hex(memberData(src, e));
-  if (e.method !== 0 && e.method !== 8) throw unsupported(e);
+  if (e.size <= CHUNK) return blake3Hex(memberData(src, e));
+  if (e.method !== 0 && e.method !== 8 && e.method !== 93) throw unsupported(e);
   const h = await blake3Stream();
   const start = dataStart(src, e);
   let n = 0;
@@ -166,7 +167,7 @@ async function memberHash(src: ByteSource, e: Entry): Promise<string> {
       n += c.length;
     }
   else {
-    const inflate = createInflateRaw();
+    const inflate = e.method === 8 ? createInflateRaw() : createZstdDecompress();
     const ended = new Promise<void>((resolve, reject) => {
       inflate.on("data", (c: Uint8Array) => {
         h.update(c);
