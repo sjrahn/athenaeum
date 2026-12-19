@@ -128,6 +128,25 @@ export function writeRange(path: string, source: ByteSource, start = 0, end = so
   }
 }
 
+// Only private, verified spools can be handed directly to a file-based transfer.
+// The recipient must verify the candidate after copying and before publication.
+const spools = new WeakMap<Source, string>();
+export async function withTransferFile<T>(source: Source, transfer: (file: string) => Promise<T>): Promise<T> {
+  const path = spools.get(source);
+  if (path) {
+    source.read(0, 0);
+    return transfer(path);
+  }
+  const dir = mkdtempSync(join(tmpdir(), "ath-transfer-"));
+  try {
+    const file = join(dir, "payload");
+    writeRange(file, source);
+    return await transfer(file);
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
+  }
+}
+
 /** A decoded member or remote stream is private until the full digest, including its last chunk, verifies. */
 export async function spoolVerified(hash: string, produce: (sink: Sink) => Promise<boolean>, signal?: AbortSignal): Promise<Source | null> {
   signal?.throwIfAborted();
@@ -154,11 +173,12 @@ export async function spoolVerified(hash: string, produce: (sink: Sink) => Promi
     const source = await openVerifiedFile(path, hash, signal);
     retained = true;
     let released = false;
-    return {
+    const handle: Source = {
       ...source,
       close() {
         if (released) return;
         released = true;
+        spools.delete(handle);
         try {
           source.close();
         } finally {
@@ -166,6 +186,8 @@ export async function spoolVerified(hash: string, produce: (sink: Sink) => Promi
         }
       },
     };
+    spools.set(handle, path);
+    return handle;
   } finally {
     if (!retained) cleanup();
   }

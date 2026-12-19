@@ -111,6 +111,7 @@ async function world(ctx: KitCtx, s: Sites) {
     index: s.index,
     policies: s.policies,
     fetch: async (h, tree, avoid) => (await res.resolve(h, tree, avoid)).bytes,
+    openSource: async (h, tree, avoid) => (await res.open(h, tree, undefined, avoid)).source,
     locate: res.locate,
     holding: (h, tree) => {
       const was = held.find((x) => x.hash === h && x.tree === tree);
@@ -182,6 +183,7 @@ export const custodyVerify = defineCommand({
     argv: { positionals: [{ name: "store", help: "one store (default: every one this host reaches)" }] },
     data: z.object({
       verified: z.number(),
+      restored: z.array(z.object({ store: z.string(), hash: z.string() })).optional(),
       failed: z.array(z.object({ store: z.string(), hash: z.string() })),
       unreachable: z.array(z.string()),
     }),
@@ -192,11 +194,14 @@ export const custodyVerify = defineCommand({
     try {
       const { sites, unreachable } = chosen(s, a.store);
       const res = resolver(ctx, inst, s.index);
+      const restored: { store: string; hash: string }[] = [];
       const deps = {
+        restored: (store, hash) => restored.push({ store, hash }),
         sites: s.sites,
         index: s.index,
         policies: s.policies,
         fetch: async (h: string, t: Tree, avoid?: string) => (await res.resolve(h, t, avoid)).bytes,
+        openSource: async (h, tree, avoid) => (await res.open(h, tree, undefined, avoid)).source,
         locate: res.locate,
         holding: () => {
           throw new Error("unused");
@@ -221,13 +226,17 @@ export const custodyVerify = defineCommand({
           failed.length ? ` · ${failed.length} failed` : "",
         );
       }
-      return { data: { verified, failed, unreachable }, ...(failed.length ? { exitCode: 1 } : {}) };
+      return {
+        data: { verified, failed, unreachable, ...(restored.length ? { restored } : {}) },
+        ...(failed.length ? { exitCode: 1 } : {}),
+      };
     } finally {
       s.close();
     }
   },
   text(d, io) {
     io.out(`${d.verified} verified\n`);
+    for (const r of d.restored ?? []) io.out(`restored  ${r.store}  ${r.hash}\n`);
     for (const f of d.failed) io.out(`failed  ${f.store}  ${f.hash}\n`);
   },
 });

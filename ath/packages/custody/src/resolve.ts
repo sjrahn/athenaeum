@@ -30,6 +30,8 @@ export interface ResolveDeps {
   extract(container: Uint8Array, containerHash: string, path: string): Promise<Uint8Array | null>;
   extractTo?(container: ByteSource, containerHash: string, path: string, sink: Sink): Promise<boolean>;
   index?: CustodyIndex;
+  /** A bad direct copy does not disqualify a different parent on the same volume. */
+  avoid?: { store: string; hash: string };
 }
 
 export interface Trace {
@@ -93,6 +95,7 @@ export async function resolveSource(
   };
   const fromStores = async (stores: readonly Readable[]): Promise<Opened | null> => {
     for (const s of stores) {
+      if (deps.avoid?.store === s.id && deps.avoid.hash === hash) continue;
       signal?.throwIfAborted();
       const trace: Trace = { hash, route: "store", store: { id: s.id, name: s.name, tags: s.tags }, also: also(s.id) };
       try {

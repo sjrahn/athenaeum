@@ -21,7 +21,7 @@ import { dirname, join } from "node:path";
 import { AthError } from "@ath/kit/errors.ts";
 import { fsyncDir, tempBeside, writeTemp } from "@ath/kit/fs.ts";
 import { blake3File, blake3Hex, blake3Stream } from "@ath/kit/hash.ts";
-import type { Sink } from "@ath/kit/source.ts";
+import { openVerifiedFile, type Sink, type Source, writeRange } from "@ath/kit/source.ts";
 import { existingCopy, type Tree } from "./local.ts";
 import type { Access, StoreDecl } from "./stores.ts";
 
@@ -66,6 +66,8 @@ export interface Driver {
   putFile?(tree: Tree, hash: string, src: string): Promise<"reflink" | "copy">;
   /** Where on this host the store keeps its copy, when it keeps one as a file here. */
   pathOf?(tree: Tree, hash: string): string | null;
+  /** Only the evictable local cache may replace a corrupt copy after full verification. */
+  restoreLocal?(tree: Tree, hash: string, source: Source): Promise<void>;
   remove(tree: Tree, hash: string): Promise<void>;
   stat(): Promise<{ used?: number; free?: number }>;
   /** Whether the store answers now: its mark is where the access file says (a disk plugged in, a remote reached). */
@@ -207,6 +209,25 @@ export function localDriver(decl: StoreDecl, root: string, bwlimit?: number): Dr
         if (mounted()) rmSync(tmp, { force: true });
       }
     },
+    ...(decl.name === "local" && decl.tags.includes("local")
+      ? {
+          async restoreLocal(t: Tree, h: string, source: Source) {
+            const p = path(t, h);
+            const tmp = tempBeside(p);
+            try {
+              writeRange(tmp, source);
+              chmodSync(tmp, 0o444);
+              const verified = await openVerifiedFile(tmp, h);
+              verified.close();
+              requireMounted();
+              renameSync(tmp, p);
+              fsyncDir(dirname(p));
+            } finally {
+              if (mounted()) rmSync(tmp, { force: true });
+            }
+          },
+        }
+      : {}),
     remove: async (t, h) => rmSync(path(t, h), { force: true }),
     async stat() {
       try {

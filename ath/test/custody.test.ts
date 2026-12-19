@@ -22,11 +22,12 @@ import {
   perform,
   type StoreDecl,
 } from "@ath/custody";
+import { oneBuffer } from "@ath/kit/fs.ts";
 import { blake3Hex } from "@ath/kit/hash.ts";
 import { blake3Factory } from "@ath/scanner/hasher.ts";
 import { Logger } from "@ath/scanner/log.ts";
 import { scan } from "@ath/scanner/scanner.ts";
-import { ath, type RunOpts, scratch } from "./harness.ts";
+import { ath, type RunOpts, scratch, TESTDATA } from "./harness.ts";
 
 const FAKE_BIN = join(import.meta.dir, "fixtures", "bin");
 const PATH = process.env.PATH;
@@ -423,6 +424,7 @@ describe("custody", () => {
     const v = await a.run(["custody", "verify", "local"]);
     expect(v.code).toBe(1);
     expect((v.json() as { data: { failed: unknown[] } }).data.failed).toContainEqual({ store: "local", hash });
+    expect(readFileSync(p, "utf8")).toBe("hashed as it is reaD\n");
   });
 
   test("a failed managed copy stays on disk and an idempotent retry cannot relabel it verified", async () => {
@@ -545,4 +547,59 @@ test("a link or managed transfer verifies prior and temporary files, leaving cor
   await expect(driver.putFile!("artifacts", hash, src)).rejects.toThrow("failed verification");
   expect(readFileSync(p, "utf8")).toBe("edited in place");
   expect(readdirSync(join(p, ".."))).toEqual([hash]);
+});
+
+test("repair a damaged cache from a ZIP on the same volume, using bounded reads and leaving the parent intact", async () => {
+  const a = await host();
+  const archive = join(TESTDATA, "synthetic/drive-folder.zip");
+  const outer = (await a.ok(["ingest", archive])).results[0].hash as string;
+  const extracted = join(a.h, "berth.csv");
+  const leaf = (await a.ok(["resolve", `ath://${outer}?path=Harbour plans/Berth list.csv`, "--out", extracted])).artifact as string;
+  expect((await a.ok(["ingest", extracted])).results[0].hash).toBe(leaf);
+  const file = (h: string) => join(a.h, "data/athenaeum/artifacts", h.slice(0, 2), h);
+  chmodSync(file(leaf), 0o600);
+  writeFileSync(file(leaf), "changed");
+  const old = oneBuffer.most;
+  try {
+    oneBuffer.most = 8;
+    const audit = await a.ok(["custody", "verify", "local"]);
+    expect(audit.restored).toEqual([{ store: "local", hash: leaf }]);
+    expect(audit.failed).toEqual([]);
+    expect(readFileSync(file(leaf))).toEqual(readFileSync(extracted));
+    expect(readFileSync(file(outer))).toEqual(readFileSync(archive));
+    const again = await a.ok(["custody", "verify", "local"]);
+    expect(again.restored).toBeUndefined();
+  } finally {
+    oneBuffer.most = old;
+  }
+});
+
+test("reconcile copies an artifact available only through the remote reader beyond the buffer budget", async () => {
+  const a = await host();
+  const file = a.file("logs.txt", "Fictional boarding list\n".repeat(60000));
+  const hash = (await a.ok(["ingest", file])).results[0].hash as string;
+  const remote = join(a.h, "offsite");
+  await a.ok(["store", "add", "offsite", "--driver", "rclone", "--remote", `fake:${remote}`, "--tag", "remote"]);
+  expect((await a.ok(["custody", "reconcile"])).failed).toEqual([]);
+  const at = (d: string) => join(d, "artifacts", hash.slice(0, 2), hash);
+  expect(readFileSync(at(remote))).toEqual(readFileSync(file));
+  rmSync(at(join(a.h, "data/athenaeum")));
+  await a.ok(["custody", "inventory", "local"]);
+  const vault = join(a.h, "vault");
+  await a.ok(["store", "add", "backup", "--path", vault, "--tag", "backup"]);
+  writeFileSync(
+    join(a.root, "policies", "backup.yaml"),
+    "select: {mime: text/plain}\nrequire:\n  - copies: 1\n    where: {all: [backup]}\n",
+  );
+  const old = oneBuffer.most;
+  try {
+    oneBuffer.most = 8192;
+    const rec = await a.ok(["custody", "reconcile"]);
+    expect(rec.failed).toEqual([]);
+    expect(rec.done).toContainEqual(expect.objectContaining({ op: "copy", hash, store: "backup" }));
+    expect(readFileSync(at(vault))).toEqual(readFileSync(file));
+    expect((await a.ok(["custody", "plan"])).actions).toHaveLength(0);
+  } finally {
+    oneBuffer.most = old;
+  }
 });

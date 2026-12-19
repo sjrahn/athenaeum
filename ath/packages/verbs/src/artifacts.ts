@@ -86,7 +86,7 @@ export function resolver(
   supplied?: ReadonlyMap<string, { container: string; path: string }>,
 ): {
   deps: ResolveDeps;
-  open: (hash: string, tree?: Tree, signal?: AbortSignal) => Promise<Opened>;
+  open: (hash: string, tree?: Tree, signal?: AbortSignal, avoid?: string) => Promise<Opened>;
   resolve: (hash: string, tree?: Tree, avoid?: string) => Promise<Resolved>;
   locate: (hash: string, tree: Tree, avoid?: string) => string | null;
   sites: Site[];
@@ -160,17 +160,13 @@ export function resolver(
     },
     index,
   };
+  const without = (hash: string, store?: string) => (store ? { ...deps, avoid: { hash, store } } : deps);
   return {
     deps,
     sites,
     locate,
-    open: (h, tree = "artifacts", signal) => resolveSource(h, deps, tree, signal),
-    resolve: (h, tree = "artifacts", avoid) =>
-      resolveHash(
-        h,
-        avoid ? { ...deps, stores: deps.stores.filter((s) => s.id !== avoid), later: later.filter((s) => s.id !== avoid) } : deps,
-        tree,
-      ),
+    open: (h, tree = "artifacts", signal, avoid) => resolveSource(h, without(h, avoid), tree, signal),
+    resolve: (h, tree = "artifacts", avoid) => resolveHash(h, without(h, avoid), tree),
   };
 }
 
