@@ -12,6 +12,7 @@ import {
   DEFAULT_POLICY,
   evaluate,
   holdsWithout,
+  inventory,
   type Labels,
   localDriver,
   observedDriver,
@@ -674,4 +675,40 @@ test("unsupported encryption or an invalid existing marker cannot initialize a p
   );
   expect((await a.run(["custody", "inventory", "warehouse"])).stdout).toContain("client encryption");
   expect(readdirSync(root)).toEqual(["store.yaml"]);
+});
+
+test("inventory publishes one generation after all reads and database writes succeed", async () => {
+  const root = scratch(),
+    index = openIndex(join(root, "index.sqlite"));
+  const source = join(root, "managed");
+  const local = openLocalStore(source);
+  const nas = { ...decl("nas", []), id: local.id };
+  const driver = localDriver(nas, source);
+  const load = () => inventory({ driver, decl: nas }, index, () => null);
+  const data = Buffer.from("first version"),
+    h = await blake3Hex(data);
+  await driver.put("artifacts", h, data);
+  try {
+    expect((await load()).present).toBe(1);
+    const before = index.copiesOn(local.id);
+    await driver.remove("artifacts", h);
+    const t = Buffer.from("new delivery"),
+      th = await blake3Hex(t);
+    await driver.put("testimony", th, t);
+    await expect(inventory({ decl: nas, driver: { ...driver, get: async () => null } }, index, () => null)).rejects.toThrow("disappeared");
+    expect(index.copiesOn(local.id)).toEqual(before);
+    await expect(inventory({ decl: nas, driver: { ...driver, available: async () => false } }, index, () => null)).rejects.toThrow(
+      "unavailable",
+    );
+    expect(index.copiesOn(local.id)).toEqual(before);
+    index.db.run("CREATE TEMP TRIGGER fail_inventory BEFORE UPDATE ON copies BEGIN SELECT RAISE(ABORT,'interrupted inventory'); END");
+    await expect(load()).rejects.toThrow("interrupted inventory");
+    expect(index.copiesOn(local.id)).toEqual(before);
+    index.db.run("DROP TRIGGER fail_inventory");
+    expect(await load()).toEqual({ present: 1, missing: 1, receipts: 0 });
+    expect(index.copies(th)).toEqual([expect.objectContaining({ state: "claimed", generation: 2 })]);
+    expect(index.copies(h)).toEqual([expect.objectContaining({ state: "missing", generation: 2 })]);
+  } finally {
+    index.close();
+  }
 });

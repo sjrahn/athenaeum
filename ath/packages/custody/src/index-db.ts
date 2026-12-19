@@ -150,7 +150,7 @@ export function openIndex(path: string, lock?: () => { release(): void } | null)
       db.run(
         `INSERT INTO copies (store, tree, hash, state, size, verified_at, generation, link) VALUES (?, ?, ?, ?, ?, ?, ?, ?)
          ON CONFLICT (store, hash) DO UPDATE SET state = excluded.state, size = excluded.size,
-           verified_at = CASE WHEN excluded.state = 'missing' THEN NULL ELSE COALESCE(excluded.verified_at, copies.verified_at) END, generation = excluded.generation,
+           verified_at = CASE WHEN excluded.state = 'verified' THEN excluded.verified_at END, generation = excluded.generation,
            link = CASE WHEN excluded.state = 'missing' THEN NULL ELSE COALESCE(excluded.link, copies.link) END`,
         [c.store, c.tree, c.hash, c.state, c.size, c.verified_at, c.generation, c.link ?? null],
       );

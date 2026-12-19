@@ -390,41 +390,46 @@ export async function inventory(
     );
     return { ...index.claimObserved(id, generation), receipts: 0 };
   }
+  // Finish all store I/O before beginning the SQLite transaction. A disappearing
+  // testimony or disconnected remote must leave the previous generation intact.
   const present: Present[] = await d.inventory();
-  const generation = index.nextGeneration(id);
-  const known = new Map(index.copiesOn(id).map((c) => [c.hash, c]));
-  const seen = new Set<string>();
-  let receipts = 0;
+  const receipts: ReceiptRow[] = [];
   const knownReceipts = new Set(index.receipts({}).flatMap((r) => [r.receipt, ...r.testimony.map((t) => t.hash)]));
   for (const p of present) {
-    seen.add(p.hash);
-    const was = known.get(p.hash);
-    const keep = was?.state === "verified" && was.size === p.size;
-    index.putCopy({
-      store: id,
-      tree: p.tree,
-      hash: p.hash,
-      state: keep ? "verified" : "claimed",
-      size: p.size,
-      verified_at: keep ? was.verified_at : null,
-      generation,
-    });
-    if (p.tree === "testimony" && !knownReceipts.has(p.hash)) {
-      const b = await d.get("testimony", p.hash);
-      if (b && (await hashOf(b)) === p.hash) {
-        const r = receiptOf(b);
-        if (r) {
-          index.putReceipt({ ...r, receipt: p.hash });
-          receipts++;
-        }
-      }
+    if (p.tree !== "testimony" || knownReceipts.has(p.hash)) continue;
+    const b = await d.get("testimony", p.hash);
+    if (!b) throw new AthError("EXTERNAL", `${site.decl.name}: a listed testimony disappeared during inventory`);
+    if ((await hashOf(b)) === p.hash) {
+      const r = receiptOf(b);
+      if (r) receipts.push({ ...r, receipt: p.hash });
     }
   }
-  let missing = 0;
-  for (const c of known.values())
-    if (!seen.has(c.hash) && c.state !== "missing") {
-      index.putCopy({ ...c, state: "missing", verified_at: null, generation });
-      missing++;
+  if (!(await d.available())) throw new AthError("EXTERNAL", `${site.decl.name}: unavailable at the end of inventory`);
+  return index.db.transaction(() => {
+    const generation = index.nextGeneration(id);
+    const known = new Map(index.copiesOn(id).map((c) => [c.hash, c]));
+    const seen = new Set<string>();
+    for (const p of present) {
+      seen.add(p.hash);
+      const was = known.get(p.hash);
+      const keep = was?.state === "verified" && was.size === p.size && was.tree === p.tree;
+      index.putCopy({
+        store: id,
+        tree: p.tree,
+        hash: p.hash,
+        state: keep ? "verified" : "claimed",
+        size: p.size,
+        verified_at: keep ? was.verified_at : null,
+        generation,
+      });
     }
-  return { present: present.length, missing, receipts };
+    for (const r of receipts) index.putReceipt(r);
+    let missing = 0;
+    for (const c of known.values())
+      if (!seen.has(c.hash) && c.state !== "missing") {
+        index.putCopy({ ...c, state: "missing", verified_at: null, generation });
+        missing++;
+      }
+    return { present: present.length, missing, receipts: receipts.length };
+  })();
 }
