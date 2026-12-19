@@ -17,6 +17,7 @@ import { AthError } from "@ath/kit/errors.ts";
 import { writeAtomic } from "@ath/kit/fs.ts";
 import { resolver } from "./artifacts.ts";
 import { custodyIndex, instanceOf } from "./context.ts";
+import { renderInfo, renderMedia } from "./media-render.ts";
 
 const contract = defineContract({
   key: "resolve",
@@ -25,7 +26,7 @@ const contract = defineContract({
     positionals: [{ name: "anchor", required: true, help: "ath://<hash or prefix>?<at>, or a hash" }],
     flags: {
       trace: { type: "boolean", help: "the route custody took, and every other residence the index knows" },
-      out: { type: "string", metavar: "FILE", help: "write the bytes at the address (a PDF page or box as PNG)" },
+      out: { type: "string", metavar: "FILE", help: "write one region locally (PDF as PNG, timed audio as WAV, timed video as MP4)" },
     },
   },
   data: z.object({
@@ -39,6 +40,7 @@ const contract = defineContract({
     surface: z.string().nullable(),
     route: z.array(z.string()).optional(),
     out: z.string().optional(),
+    render: renderInfo.optional(),
   }),
 });
 
@@ -51,6 +53,7 @@ export const resolveCommand = defineCommand({
   },
   contract,
   async run(ctx, a) {
+    if (a.out && ctx.via !== undefined) throw new AthError("DENIED", "--out writes a local file and is available only at the CLI");
     const inst = instanceOf(ctx);
     const m = /^(?:ath:\/\/)?(?:b3:)?([0-9a-f]{8,64})(?:\?(.+))?$/.exec(a.anchor.trim());
     if (!m) throw new AthError("USAGE", `'${a.anchor}' is not an anchor: ath://<hash>?<at>`);
@@ -109,7 +112,16 @@ export const resolveCommand = defineCommand({
       if (a.trace) data.route = traceLines(got.trace);
       if (a.out) {
         const out = resolvePath(ctx.cwd, a.out);
-        writeAtomic(out, await bytesAt(got.bytes, mime, address.regions));
+        if (address.regions.length !== 1) throw new AthError("USAGE", "--out writes one region");
+        const r = parseAddress(at).regions[0]!;
+        if (r.t) {
+          if (format?.name !== "media") throw new AthError("USAGE", "no media renderer for this format");
+          const clip = await renderMedia(got.bytes, intr, r);
+          writeAtomic(out, clip.bytes, 0o600);
+          data.render = clip.info;
+        } else {
+          writeAtomic(out, await bytesAt(got.bytes, mime, r), 0o600);
+        }
         data.out = out;
       }
       return { data };
@@ -125,15 +137,15 @@ export const resolveCommand = defineCommand({
       for (const [k, v] of Object.entries(d.reading)) io.out(`${k.padEnd(8)} ${typeof v === "string" ? v : JSON.stringify(v)}\n`);
     if (d.surface !== null) io.out(`surface  ${d.surface}\n`);
     for (const l of d.route ?? []) io.out(`${l}\n`);
+    if (d.render) io.out(`rendered ${d.render.mime} · ${d.render.bytes} bytes · ${d.render.blake3}\n`);
     if (d.out) io.out(`wrote ${d.out}\n`);
   },
 });
 
-/** The bytes at an address: a byte span's slice, a PDF page or box rendered, else the artifact's bytes. */
-async function bytesAt(bytes: Uint8Array, mime: string | null, regions: readonly Region[]): Promise<Uint8Array> {
-  const r = regions[0]!;
-  if (regions.length > 1) throw new AthError("USAGE", "--out writes one region");
-  if (r.bytes) return bytes.subarray(r.bytes[0], r.bytes[1]);
-  if (mime === "application/pdf" && r.page !== undefined) return renderPage(bytes, r.page, 2, r.bbox);
-  return bytes;
+/** Never substitute the entire artifact for an unsupported selection. */
+async function bytesAt(bytes: Uint8Array, mime: string | null, r: Region): Promise<Uint8Array> {
+  if (r.whole) return bytes;
+  if (r.path === undefined && r.bytes) return bytes.subarray(r.bytes[0], r.bytes[1]);
+  if (mime === "application/pdf" && r.page !== undefined && r.col === undefined) return renderPage(bytes, r.page, 2, r.bbox);
+  throw new AthError("USAGE", "no byte rendering for this region; use a supported interval, span or page");
 }

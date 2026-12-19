@@ -54,7 +54,7 @@ export interface Format {
   intrinsics(bytes: Uint8Array, mime: string): Promise<IntrinsicsResult> | IntrinsicsResult;
   /** The same op over bytes read by offset, for an artifact larger than one buffer holds; a format without it takes
    * its bytes whole. */
-  fromSource?(src: ByteSource, mime: string): Promise<IntrinsicsResult>;
+  fromSource?(src: ByteSource, mime: string): Promise<IntrinsicsResult | null>;
 }
 
 const byMime = new Map<string, Format>();

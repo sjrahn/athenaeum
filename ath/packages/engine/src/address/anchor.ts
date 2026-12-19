@@ -26,6 +26,26 @@ type J = Record<string, unknown>;
 /** Why a region is not one the artifact has, by its intrinsics, or null. A route's rest is checked in its constituent. */
 export function regionProblem(intrinsics: J, r: Region): string | null {
   if (r.whole) return null;
+  const media = /^(audio|video)\//.test(String(intrinsics.mime));
+  if (media) {
+    const tracks = (intrinsics.constituents ?? []) as { path: string; intrinsics?: J }[];
+    const part = r.path === undefined ? undefined : tracks.find((c) => c.path === r.path);
+    if (r.path !== undefined && !part) return `the recording has no track at path ${r.path}`;
+    if (!r.t && (r.path === undefined || Object.keys(r).length !== 1)) return "a recording region needs a time range";
+    if (r.t) {
+      if (r.t[1] <= r.t[0]) return "the time range is empty";
+      const visual = part
+        ? part.intrinsics?.type === "video"
+        : tracks.length
+          ? tracks.some((c) => c.intrinsics?.type === "video")
+          : String(intrinsics.mime).startsWith("video/");
+      if (r.bbox && !visual) return "the selected stream has no video frame";
+      for (const duration of [intrinsics.duration, part?.intrinsics?.duration]) {
+        if (typeof duration === "number" && r.t[1] > duration + 1e-6) return `t=${r.t[0]},${r.t[1]} runs past its ${duration} s`;
+      }
+    }
+    return null;
+  }
   if (r.path !== undefined) {
     const cs = (intrinsics.constituents as { path: string }[] | undefined) ?? [];
     return cs.some((c) => c.path === r.path) ? null : `the container has no constituent at path ${r.path}`;
@@ -41,7 +61,6 @@ export function regionProblem(intrinsics: J, r: Region): string | null {
     return `row ${r.row} is past its ${intrinsics.rows} rows`;
   if (r.col !== undefined && Number.isFinite(Number(intrinsics.columns)) && r.row !== undefined && r.col >= Number(intrinsics.columns))
     return `col ${r.col} is past its ${intrinsics.columns} columns`;
-  if (r.t && Number.isFinite(Number(intrinsics.duration)) && r.t[1] > Number(intrinsics.duration) + 1e-6)
-    return `t=${r.t[0]},${r.t[1]} runs past its ${intrinsics.duration} s`;
+  if (r.t) return "the artifact has no time axis";
   return null;
 }

@@ -160,7 +160,7 @@ function addressChecks(at: string, c: RecordContext, add: (f: Finding) => void):
       .map((k) => AXIS_OF[k])
       .filter((x): x is string => !!x);
     for (const a of axes)
-      if (a !== "col" && !c.format.axes.includes(a as never))
+      if (a !== "col" && !(a === "path" && c.format.container) && !c.format.axes.includes(a as never))
         add({ check: "tree", level: "block", at, message: `${c.format.name} has no ${a} axis` });
   }
 }

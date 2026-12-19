@@ -59,16 +59,36 @@ const textOf = (v: unknown): string | null =>
         ? String(v)
         : JSON.stringify(v);
 
+/** The same grammar at signing and verification, including files edited outside the tool. */
+function evidenceProblem(e: EvidenceEntry): string | null {
+  for (const key of Object.keys(e)) {
+    if (!["anchor", "quote", "mode", "binding", "reason", "prefix", "suffix"].includes(key)) return `unknown evidence key ${key}`;
+  }
+  if (!["stated", "reported", "inferred"].includes(e.mode)) return "unknown evidence mode";
+  if (e.binding !== null && typeof e.binding !== "string") return "a binding must be a string or null";
+  for (const key of ["quote", "prefix", "suffix", "reason"] as const) {
+    if (e[key] !== undefined && typeof e[key] !== "string") return `evidence ${key} must be text`;
+  }
+  if (e.binding === "observed") {
+    if (e.quote !== undefined || e.prefix !== undefined || e.suffix !== undefined)
+      return "an observed entry carries no quote or quote context";
+    if (e.mode !== "inferred" || !e.reason?.trim()) return "an observed entry is inferred with a reason";
+  } else if (e.binding !== null && !e.quote?.trim()) return "a bound entry requires a non-empty quote";
+  if (e.binding !== null && e.mode !== "stated" && !e.reason?.trim()) return `a ${e.mode} entry carries a reason`;
+  return null;
+}
+
 /** Bind an entry as its pass signs it; a problem refuses the signature (the citation check, §17.2). */
 export async function bindEntry(e: EvidenceEntry, t: Target): Promise<{ entry: EvidenceEntry } | { problem: string }> {
+  const problem = evidenceProblem(e);
+  if (problem) return { problem };
   const given = e.binding;
   if (given === "observed") {
-    if (e.quote !== undefined) return { problem: "an observed entry carries no quote" };
-    if (e.mode !== "inferred" || !e.reason) return { problem: "an observed entry is `inferred` with a `reason`" };
-    return { entry: { ...e, binding: "observed" } };
+    if (t.aspect) return { problem: "an observation cites a region, not a transcription aspect" };
+    return { entry: e };
   }
-  if (e.quote === undefined) return { problem: "an entry carries a quote, unless it is observed" };
-  if (e.mode !== "stated" && !e.reason) return { problem: `a ${e.mode} entry carries a reason` };
+  if (!e.quote?.trim()) return { problem: "an entry carries a non-empty quote, unless it is observed" };
+  if (e.mode !== "stated" && !e.reason?.trim()) return { problem: `a ${e.mode} entry carries a reason` };
   if (/…|\.\.\./.test(e.quote) && !/…|\.\.\./.test(textOf(t.reading?.text) ?? ""))
     return { problem: "an elided quote is refused: quote verbatim, with prefix and suffix to extend it" };
   if (given?.startsWith("field:")) {
@@ -115,6 +135,8 @@ export async function entryState(e: EvidenceEntry, located: Target | { problem: 
   if ("problem" in located) return { state: "flagged", reason: located.problem };
   const t = located;
   const artifact = t.hash;
+  const problem = evidenceProblem(e);
+  if (problem) return { state: "flagged", reason: problem, artifact };
   const quoteStill = async (): Promise<boolean> => {
     if (e.quote === undefined) return false;
     if (t.kind === "rendered") {
@@ -125,7 +147,7 @@ export async function entryState(e: EvidenceEntry, located: Target | { problem: 
   };
   if (distrusted) return { state: "held", reason: "it relies on what a ruling distrusts", artifact };
   if (e.binding === null) return { state: "held", reason: "unbound", rebind: await quoteStill(), artifact };
-  if (e.binding === "observed") return { state: "bound", artifact };
+
   if (e.binding.startsWith("b3:")) {
     // a revision: the reading as it was when the pass bound it
     if (t.kind !== "rendered")

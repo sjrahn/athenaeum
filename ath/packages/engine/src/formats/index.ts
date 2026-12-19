@@ -22,7 +22,7 @@ import "./html/text.ts";
 import { rasterIntrinsics } from "./image/image.ts";
 import { mboxIntrinsics, messageIntrinsics } from "./mail/intrinsics.ts";
 import "./mail/text.ts";
-import { mediaIntrinsics } from "./media/media.ts";
+import { mediaFromSource, mediaIntrinsics } from "./media/media.ts";
 import { pdfIntrinsics } from "./pdf/intrinsics.ts";
 import { sniffMime } from "./sniff.ts";
 import "./json/json.ts";
@@ -113,6 +113,7 @@ const FORMATS: Format[] = [
     container: "parts",
     version: 1,
     intrinsics: mediaIntrinsics,
+    fromSource: mediaFromSource,
   },
   {
     name: "epub",
@@ -260,7 +261,8 @@ export async function intrinsicsOfFile(path: string, size: number, mime: string)
   const format = formatOf(mime);
   if (format.name === "bytes") return { value: { op: intrinsicsOp(format), mime, bytes: size }, constituents: [], format };
   if (!format.fromSource) return null;
-  return project(format, mime, size, await format.fromSource(fileSource(path, size), mime));
+  const result = await format.fromSource(fileSource(path, size), mime);
+  return result ? project(format, mime, size, result) : null;
 }
 
 /** Whether a format's constituents include assets, whose own constituents a container lists in turn. */

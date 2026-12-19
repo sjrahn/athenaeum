@@ -9,6 +9,27 @@ bun install
 bin/ath whoami                        # or: bun run build && dist/ath whoami
 ```
 
+## Resolving a recording
+
+For timed local output and the media integration tests, put FFmpeg and ffprobe on PATH.
+The build needs libx264, AAC and PCM s16le support. The CLI can inspect metadata without them.
+
+```sh
+bin/ath --json resolve 'ath://<full-hash>?t=2,4' --out clip.mp4
+bin/ath --json resolve 'ath://<full-hash>?path=1&t=2,4' --out sound.wav
+bin/ath --json resolve 'ath://<full-hash>?path=0&t=2,4&bbox=0,0,0.5,1' --out left.mp4
+```
+
+Use track numbers from the record. These examples assume one video track at 0 and one audio
+track at 1. A crop excludes audio and uses stored orientation. A timed selection is transcoded
+for inspection. The JSON result identifies the requested interval, tracks, local encoder build
+and the digest of the output. Frame boundaries, audio delay and sample coverage need independent
+checks for precise observations. The input still has to fit in memory and in a private temporary
+file. A clip stays a rendering of the original artifact. Cite the original address.
+
+Only the local CLI can write `--out`. A request for an unsupported selection fails without
+writing the entire source. The renderer makes no network request.
+
 ## Packages
 
 | package | holds | may import |

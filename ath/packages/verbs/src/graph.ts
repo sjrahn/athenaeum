@@ -77,6 +77,7 @@ export async function openGraph(ctx: KitCtx, inst: Instance): Promise<Graph> {
     if (!testimony) {
       // a route to an asset canonicalises to the asset's own id (§7.5.2)
       const paths = new Set(regions.map((r) => r.path));
+      if (paths.size > 1) return { problem: "a union routes into one constituent at most" };
       if (paths.size === 1 && [...paths][0] !== undefined) {
         const view = await vw.view(hash);
         const c = (view.intrinsics.constituents as { path: string; blake3: string; kind: string }[] | undefined)?.find(

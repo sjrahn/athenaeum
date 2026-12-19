@@ -50,11 +50,12 @@ const fmtTime = (n: number): string => (Object.is(n, -0) ? "0" : String(n));
 
 function num(s: string, what: string): number {
   if (!/^\d+(\.\d+)?$/.test(s)) bad(`${what} is not a non-negative number: '${s}'`);
+  if (!Number.isFinite(Number(s))) bad(`${what} is out of range`);
   return Number(s);
 }
 
 function int(s: string, what: string): number {
-  if (!/^\d+$/.test(s)) bad(`${what} is not an integer: '${s}'`);
+  if (!/^\d+$/.test(s) || !Number.isSafeInteger(Number(s))) bad(`${what} is not an integer: '${s}'`);
   return Number(s);
 }
 
@@ -71,6 +72,7 @@ function parseBox(s: string): Box {
   const p = s.split(",");
   if (p.length !== 4) bad(`bbox needs x,y,w,h: '${s}'`);
   const b = [num(p[0]!, "bbox x"), num(p[1]!, "bbox y"), num(p[2]!, "bbox w"), num(p[3]!, "bbox h")] as const;
+  if (Number(fmt(b[2])) === 0 || Number(fmt(b[3])) === 0) bad(`bbox has no area: '${s}'`);
   if (b[0] > 1 || b[1] > 1 || b[0] + b[2] > 1 + SLACK || b[1] + b[3] > 1 + SLACK) bad(`bbox lies outside the frame: '${s}'`);
   return b;
 }

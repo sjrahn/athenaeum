@@ -3,9 +3,11 @@
 // at every later delivery (§8.1), an extension over a base read from git at its pin (§4), holdings, record,
 // provenance through a container (§9.6), check (§19.2.2), reshard (§5.2) and sweep.
 import { describe, expect, test } from "bun:test";
-import { copyFileSync, existsSync, mkdirSync, readFileSync, statSync, writeFileSync } from "node:fs";
+import { copyFileSync, existsSync, mkdirSync, readFileSync, statSync, unlinkSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { intrinsicsOf } from "@ath/engine/formats/index.ts";
+import { isEntityName } from "@ath/engine/graph/entity.ts";
+import { resolvePrefix, shortest } from "@ath/engine/instance/instance.ts";
 import { emitRecord, loadRecord } from "@ath/engine/record/document.ts";
 import { oneBuffer } from "@ath/kit/fs.ts";
 import { blake3Hex } from "@ath/kit/hash.ts";
@@ -320,4 +322,44 @@ describe("check, reshard, sweep", () => {
     mkdirSync(join(root, "corpus/records/da"), { recursive: true });
     expect((await ath(["--json", "holdings"], { env, cwd: root })).code).toBe(0);
   });
+});
+
+test("reshard moves both trees unchanged, supports zero width and refuses conflicting destinations before any move", async () => {
+  const root = await init(join(scratch(), "layout"));
+  const config = join(root, "athenaeum.yaml");
+  const run = () => ath(["instance", "reshard"], { env, cwd: root, tty: true, confirm: async () => "instance reshard" });
+  const records = join(root, "corpus/records");
+  const entities = join(root, "graph/entities");
+  mkdirSync(join(records, "da"), { recursive: true });
+  mkdirSync(join(entities, "zo"), { recursive: true });
+  const old = join(entities, "zo", "zone.jsonl");
+  const next = join(entities, "zone.jsonl");
+  const record = join(records, "da", `${ZIP}.yaml`);
+  writeFileSync(record, "receipts: []\n");
+  writeFileSync(old, '{"pred":"is","val":"place","by":"owner"}\n');
+  const content = readFileSync(old);
+  writeFileSync(config, readFileSync(config, "utf8").replace("records: 2, entities: 2", "records: 0, entities: 0"));
+  writeFileSync(next, "different");
+  expect((await run()).stderr).toContain("duplicate subject zone");
+  expect(readFileSync(next, "utf8")).toBe("different");
+  expect(existsSync(record)).toBe(true);
+  expect(readFileSync(old)).toEqual(content);
+  unlinkSync(next);
+  expect((await run()).stdout).toContain("moved 2 files");
+  expect(readFileSync(next)).toEqual(content);
+  expect(readFileSync(join(records, `${ZIP}.yaml`), "utf8")).toBe("receipts: []\n");
+  expect(existsSync(old)).toBe(false);
+  expect((await run()).stdout).toContain("moved 0 files");
+  writeFileSync(config, readFileSync(config, "utf8").replace("entities: 0", "entities: 8"));
+  expect((await run()).stdout).toContain("moved 1 files");
+  expect(readFileSync(join(entities, "zone", "zone.jsonl"))).toEqual(content);
+});
+
+test("subject names and ambiguous hash prefixes follow sections 5 and 7", () => {
+  for (const name of ["0x", "a-b", "z", "91-x"]) expect(isEntityName(name)).toBe(true);
+  for (const name of ["", "aB", "deadbeef", "-x", "name.jsonl", "other/item", "test_one"]) expect(isEntityName(name)).toBe(false);
+  const hashes = [ZIP, `${ZIP.slice(0, -1)}1`];
+  expect(() => resolvePrefix(ZIP.slice(0, 8), hashes)).toThrow("ambiguous");
+  expect(shortest(ZIP, hashes)).toBe(ZIP);
+  expect(resolvePrefix(ZIP, hashes)).toBe(ZIP);
 });

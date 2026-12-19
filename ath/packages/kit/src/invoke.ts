@@ -78,6 +78,7 @@ export async function invoke(o: InvokeOpts): Promise<{ envelope: Envelope; exit:
     root: o.root,
     cwd: o.cwd,
     json: true,
+    via: o.via,
     prog: `ath ${cmd.replaceAll("-", " ")}`,
   };
   try {

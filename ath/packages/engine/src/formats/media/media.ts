@@ -3,6 +3,8 @@
 // its channels and sample rate, its duration, and the BLAKE3 of its samples in decode order; an MPEG audio, ADTS,
 // Ogg Opus or IVF stream gives the same of its one stream; a raw elementary stream gives its codec. Parsed here, by
 // this code, so the op's output is a function of the bytes and its version is ours (§10.5.5).
+import { AthError } from "@ath/kit/errors.ts";
+import { type ByteSource, bytesSource, oneBuffer } from "@ath/kit/fs.ts";
 import { blake3Stream } from "@ath/kit/hash.ts";
 import type { Constituent, IntrinsicsResult, J } from "../format.ts";
 import { type Box, boxes, child, children, str4, top, u16, u32, u64, version } from "./bmff.ts";
@@ -62,30 +64,39 @@ function sampleRanges(b: Uint8Array, stbl: Box): [number, number][] {
   const stsc = child(b, stbl, "stsc");
   const stco = child(b, stbl, "stco") ?? child(b, stbl, "co64");
   if (!stsz || !stsc || !stco) return [];
+  const checkTable = (box: Box, start: number, stride: number, n: number) => {
+    if (box.body + start + stride * n > box.end) throw new AthError("CONFLICT", `bmff: short ${box.type} sample table`);
+  };
   const fixed = u32(b, stsz.body + 4);
   const count = u32(b, stsz.body + 8);
+  checkTable(stsz, 12, fixed ? 0 : 4, count);
+  checkTable(stsc, 8, 12, u32(b, stsc.body + 4));
   const size = (i: number) => (fixed ? fixed : u32(b, stsz.body + 12 + 4 * i));
   const runs: { first: number; per: number }[] = [];
   for (let i = 0, n = u32(b, stsc.body + 4); i < n; i++)
     runs.push({ first: u32(b, stsc.body + 8 + 12 * i), per: u32(b, stsc.body + 12 + 12 * i) });
   const wide = stco.type === "co64";
   const chunks = u32(b, stco.body + 4);
+  checkTable(stco, 8, wide ? 8 : 4, chunks);
   const out: [number, number][] = [];
+  let run = -1;
   let sample = 0;
   for (let c = 1; c <= chunks && sample < count; c++) {
-    let per = 0;
-    for (const r of runs) if (r.first <= c) per = r.per;
+    while (run + 1 < runs.length && runs[run + 1]!.first <= c) run++;
+    const per = runs[run]?.per ?? 0;
     let off = wide ? u64(b, stco.body + 8 + 8 * (c - 1)) : u32(b, stco.body + 8 + 4 * (c - 1));
-    for (let k = 0; k < per && sample < count; k++, sample++) {
-      const n = size(sample);
-      out.push([off, off + n]);
-      off += n;
-    }
+    const start = off;
+    const take = Math.min(per, count - sample);
+    if (fixed) off += take * fixed;
+    else for (let k = 0; k < take; k++) off += size(sample + k);
+    sample += take;
+    if (!Number.isSafeInteger(off)) throw new AthError("CONFLICT", "bmff: unsafe chunk offset");
+    if (off > start) out.push([start, off]);
   }
   return out;
 }
 
-async function track(b: Uint8Array, trak: Box, index: number, movieScale: number): Promise<Constituent | null> {
+async function track(source: ByteSource, b: Uint8Array, trak: Box, index: number, movieScale: number): Promise<Constituent | null> {
   const mdia = child(b, trak, "mdia");
   const mdhd = child(b, mdia, "mdhd");
   const hdlr = child(b, mdia, "hdlr");
@@ -103,6 +114,7 @@ async function track(b: Uint8Array, trak: Box, index: number, movieScale: number
     const stts = child(b, stbl, "stts");
     if (stts && duration) {
       const n = u32(b, stts.body + 4);
+      if (stts.body + 8 + 8 * n > stts.end) throw new AthError("CONFLICT", "bmff: short stts sample table");
       let samples = 0;
       const deltas = new Set<number>();
       for (let i = 0; i < n; i++) {
@@ -120,22 +132,41 @@ async function track(b: Uint8Array, trak: Box, index: number, movieScale: number
   if (tkhd && movieScale) facts.duration = us((version(b, tkhd) === 1 ? u64(b, tkhd.body + 28) : u32(b, tkhd.body + 20)) / movieScale);
   else if (timescale) facts.duration = us(duration / timescale);
   const ranges = sampleRanges(b, stbl);
+  // One read-ahead block per track. A seek table can interleave small audio/video chunks.
+  function visit(accept: (part: Uint8Array) => void) {
+    let offset = -1;
+    let block: Uint8Array = new Uint8Array();
+    for (const [start, end] of ranges) {
+      if (end > source.size) throw new AthError("CONFLICT", "bmff: track bytes past the end of the file");
+      for (let pos = start; pos < end; ) {
+        if (offset < 0 || pos < offset || pos >= offset + block.length) {
+          offset = pos;
+          block = source.read(pos, Math.min(4 * 1024 * 1024, oneBuffer.most, source.size - pos));
+          if (!block.length) throw new AthError("CONFLICT", "bmff: short read in track");
+        }
+        const chunk = block.subarray(pos - offset, end - offset);
+        accept(chunk);
+        pos += chunk.length;
+      }
+    }
+  }
   const h = await blake3Stream();
-  for (const [s, e] of ranges) h.update(b.subarray(s, e));
+  visit(h.update);
   const read = () => {
     const total = ranges.reduce((n, [s, e]) => n + e - s, 0);
+    if (total > oneBuffer.most) throw new AthError("CONFLICT", "bmff: track too large to materialize in one buffer");
     const out = new Uint8Array(total);
     let p = 0;
-    for (const [s, e] of ranges) {
-      out.set(b.subarray(s, e), p);
-      p += e - s;
-    }
+    visit((chunk) => {
+      out.set(chunk, p);
+      p += chunk.length;
+    });
     return out;
   };
   return { path: String(index), blake3: h.digest(), kind: "part", intrinsics: facts, read };
 }
 
-async function isoMedia(b: Uint8Array): Promise<IntrinsicsResult> {
+async function isoMedia(b: Uint8Array, source: ByteSource = bytesSource(b)): Promise<IntrinsicsResult> {
   const moov = top(b, "moov");
   if (!moov) return { facts: {} };
   const mvhd = child(b, moov, "mvhd");
@@ -145,10 +176,33 @@ async function isoMedia(b: Uint8Array): Promise<IntrinsicsResult> {
   const constituents: Constituent[] = [];
   let i = 0;
   for (const trak of children(b, moov, "trak")) {
-    const t = await track(b, trak, i++, movieScale);
+    const t = await track(source, b, trak, i++, movieScale);
     if (t) constituents.push(t);
   }
   return { facts, constituents };
+}
+
+/** Skip the payload boxes, load only the movie index and read the sample data at its original offsets. */
+export async function mediaFromSource(src: ByteSource): Promise<IntrinsicsResult | null> {
+  if (src.size < 12 || str4(src.read(0, 8), 4) !== "ftyp") return null;
+  let moov: Uint8Array | undefined;
+  for (let pos = 0; pos + 8 <= src.size; ) {
+    const header = src.read(pos, Math.min(16, src.size - pos));
+    if (header.length < 8) throw new AthError("CONFLICT", "bmff: incomplete box header");
+    const n = u32(header, 0);
+    const wide = n === 1;
+    if (wide && header.length < 16) throw new AthError("CONFLICT", "bmff: incomplete extended box header");
+    const length = wide ? u64(header, 8) : n || src.size - pos;
+    if (!Number.isSafeInteger(length) || length < (wide ? 16 : 8) || length > src.size - pos)
+      throw new AthError("CONFLICT", `bmff: invalid box size at ${pos}`);
+    if (!moov && str4(header, 4) === "moov") {
+      if (length > oneBuffer.most) throw new AthError("CONFLICT", "bmff: movie index too large to load");
+      moov = src.read(pos, length);
+      if (moov.length !== length) throw new AthError("CONFLICT", "bmff: short movie index");
+    }
+    pos += length;
+  }
+  return moov ? isoMedia(moov, src) : { facts: {} };
 }
 
 // ── single-stream formats ───────────────────────────────────────────────────────────────────────────────────────────

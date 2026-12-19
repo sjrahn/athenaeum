@@ -3,8 +3,18 @@ import { existsSync, mkdirSync, readdirSync, readFileSync } from "node:fs";
 import { basename, join, relative, resolve } from "node:path";
 import { defineContract, z } from "@ath/contracts";
 import { formatOf, intrinsicsOp, parseIntrinsicsOp } from "@ath/engine/formats/index.ts";
+import { isEntityName } from "@ath/engine/graph/entity.ts";
 import { emitConfig, type InstanceConfig, parseConfig } from "@ath/engine/instance/config.ts";
-import { chain, headCommit, type Instance, openInstance, ownRecord, ownRecords, recordPath } from "@ath/engine/instance/instance.ts";
+import {
+  chain,
+  entityPath,
+  headCommit,
+  type Instance,
+  openInstance,
+  ownRecord,
+  ownRecords,
+  recordPath,
+} from "@ath/engine/instance/instance.ts";
 import { serializeTerm } from "@ath/engine/vocab/terms.ts";
 import { defineCommand } from "@ath/kit/define.ts";
 import { AthError } from "@ath/kit/errors.ts";
@@ -215,7 +225,7 @@ export const instanceRepin = defineCommand({
 
 export const instanceReshard = defineCommand({
   meta: {
-    summary: "move records to the shard widths athenaeum.yaml declares; no line changes",
+    summary: "move records and entities to the shard widths athenaeum.yaml declares; no line changes",
     tier: "admin",
     mutating: true,
     locks: ["repository"],
@@ -224,22 +234,26 @@ export const instanceReshard = defineCommand({
   run(ctx) {
     const inst = instanceOf(ctx);
     const writes: JournalWrite[] = [];
-    const dir = join(inst.root, "corpus", "records");
-    const walk = (d: string): string[] =>
-      existsSync(d)
-        ? readdirSync(d, { recursive: true, withFileTypes: true })
-            .filter((e) => e.isFile() && e.name.endsWith(".yaml"))
-            .map((e) => join(e.parentPath, e.name))
-        : [];
-    for (const p of walk(dir)) {
-      const h = basename(p, ".yaml");
-      if (!/^[0-9a-f]{64}$/.test(h)) continue;
-      const want = recordPath(inst, h);
-      if (want === p) continue;
-      writes.push({ path: want, content: readFileSync(p) }, { path: p, content: null });
+    const seen = new Set<string>();
+    // Scan the actual layout. The configured width can already have changed, including to zero.
+    // Reject duplicates before journalling either tree, even when one file is already in place.
+    function collect(dir: string, ext: string, valid: (name: string) => boolean, target: (i: Instance, name: string) => string) {
+      if (!existsSync(dir)) return;
+      for (const file of readdirSync(dir, { recursive: true, withFileTypes: true })) {
+        if (!file.isFile() || !file.name.endsWith(ext)) continue;
+        const name = basename(file.name, ext);
+        if (!valid(name)) throw new AthError("CONFLICT", `invalid subject name in ${file.name}`);
+        const from = join(file.parentPath, file.name);
+        const to = target(inst, name);
+        if (seen.has(to) || (from !== to && existsSync(to))) throw new AthError("CONFLICT", `duplicate subject ${name} while resharding`);
+        seen.add(to);
+        if (from !== to) writes.push({ path: to, content: readFileSync(from) }, { path: from, content: null });
+      }
     }
+    collect(join(inst.root, "corpus", "records"), ".yaml", (h) => /^[0-9a-f]{64}$/.test(h), recordPath);
+    collect(join(inst.root, "graph", "entities"), ".jsonl", isEntityName, entityPath);
     if (writes.length) commitJournal(instanceState(ctx.host, inst.config.id), writes);
     return { data: { moved: writes.length / 2 } };
   },
-  text: (d, io) => io.out(`moved ${d.moved} records\n`),
+  text: (d, io) => io.out(`moved ${d.moved} files\n`),
 });

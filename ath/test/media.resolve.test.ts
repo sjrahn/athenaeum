@@ -1,0 +1,158 @@
+import { expect, test } from "bun:test";
+import { readFileSync, statSync, writeFileSync } from "node:fs";
+import { join } from "node:path";
+import { buildRegistry } from "@ath/cli/main.ts";
+import { parseAddress } from "@ath/engine/address/address.ts";
+import { regionProblem } from "@ath/engine/address/anchor.ts";
+import { intrinsicsOf, intrinsicsOfFile } from "@ath/engine/formats/index.ts";
+import { mediaFromSource } from "@ath/engine/formats/media/media.ts";
+import { bindEntry, entryState, type Target } from "@ath/engine/graph/binding.ts";
+import { blake3Hex } from "@ath/kit/hash.ts";
+import { invoke } from "@ath/kit/invoke.ts";
+import { mediaPlan } from "@ath/verbs/media-render.ts";
+import { ath, scratch, TESTDATA } from "./harness.ts";
+
+const recording = {
+  mime: "video/mp4",
+  duration: 2,
+  constituents: [
+    { path: "0", intrinsics: { type: "video", duration: 2 } },
+    { path: "1", intrinsics: { type: "audio", duration: 1 } },
+  ],
+};
+const region = (s: string) => parseAddress(s).regions[0]!;
+test("a media anchor selects existing tracks, non-empty time ranges and visible boxes", () => {
+  for (const at of ["path=0&t=0,2", "t=0,1", "path=1&t=0,1", "t=1,2&bbox=0,0,0.5,1"])
+    expect(regionProblem(recording, region(at))).toBeNull();
+  for (const at of ["path=2", "path=1&t=0,1.5", "path=1&t=0,1&bbox=0,0,1,1", "t=0,2.1", "t=1,1", "bbox=0,0,0.5,0.5", "row=0", "bytes=0,1"])
+    expect(regionProblem(recording, region(at))).toBeTruthy();
+  expect(regionProblem({ mime: "audio/mpeg" }, region("t=0,1&bbox=0,0,1,1"))).toBeTruthy();
+  expect(regionProblem({ mime: "text/plain" }, region("t=0,1"))).toBeTruthy();
+  expect(() => parseAddress("t=1,2&bbox=0,0,0,1")).toThrow();
+  expect(() => parseAddress(`t=1,${"9".repeat(350)}`)).toThrow();
+  expect(() =>
+    mediaPlan({ ...recording, constituents: [...recording.constituents, { path: "2", intrinsics: { type: "audio" } }] }, region("t=0,1")),
+  ).toThrow("multiple audio");
+});
+
+test("an observed sound is an inference and cannot carry a quote, authority or fabricated transcript", async () => {
+  const target: Target = {
+    hash: "a".repeat(64),
+    at: "t=0,1",
+    kind: "rendered",
+    reading: null,
+    fields: null,
+    intrinsics: recording,
+    surfaceOp: null,
+    surface: async () => null,
+  };
+  const good = { anchor: `ath://${target.hash}?t=0,1`, binding: "observed", mode: "inferred" as const, reason: "two distinct tones" };
+  expect(await bindEntry(good, target)).toEqual({ entry: good });
+  for (const e of [
+    { ...good, quote: "tone" },
+    { ...good, standing: "authoritative" },
+    { ...good, reason: " " },
+    { ...good, mode: "stated" as const },
+    { ...good, prefix: "x" },
+  ]) {
+    expect(await bindEntry(e, target)).toHaveProperty("problem");
+    expect((await entryState(e, target, false)).state).toBe("flagged");
+  }
+  expect(await bindEntry({ ...good, binding: null, quote: "words" }, target)).toHaveProperty("problem");
+  expect(await bindEntry(good, { ...target, aspect: "text" })).toHaveProperty("problem");
+  expect((await entryState(good, target, true)).state).toBe("held");
+});
+
+test("local resolve renders bounded, inspectable clips. No metadata-only request or remote read writes a file", async () => {
+  const dir = scratch();
+  const root = join(dir, "reference");
+  const env = { ATH_ACTOR: "reader-a" };
+  const file = join(dir, "clip.mp4");
+  const bytes = readFileSync(join(TESTDATA, "synthetic/countdown.mp4"));
+  writeFileSync(file, bytes);
+  const h = await blake3Hex(bytes);
+  const cmd = async (...args: string[]) => ath(["--json", "--root", root, ...args], { env, cwd: dir });
+  expect((await ath(["instance", "init", root], { env })).code).toBe(0);
+  expect((await cmd("ingest", file)).code).toBe(0);
+  for (const [at, expected] of [
+    ["t=0.5,1.5", ["video", "audio"]],
+    ["path=1&t=0.5,1.5", ["audio"]],
+    ["t=0.5,1.5&bbox=0,0,0.5,0.5", ["video"]],
+  ] as const) {
+    const out = join(dir, expected[0] === "audio" ? "out.wav" : "out.mp4");
+    const got = await cmd("resolve", `ath://${h}?${at}`, "--out", out);
+    expect(got.code, got.stdout).toBe(0);
+    const info = (
+      got.json() as { data: { render: { blake3: string; bytes: number; start: number; end: number; tracks: { type: string }[] } } }
+    ).data.render;
+    expect(info.tracks.map((x) => x.type)).toEqual([...expected]);
+    expect([info.start, info.end]).toEqual([0.5, 1.5]);
+    expect(info.blake3).toBe(await blake3Hex(readFileSync(out)));
+    expect(info.blake3).not.toBe(h);
+    expect(statSync(out).mode & 0o077).toBe(0);
+    const probe = Bun.spawnSync(["ffprobe", "-v", "error", "-show_entries", "stream=codec_type,duration,width,height", "-of", "json", out]);
+    const streams = JSON.parse(probe.stdout.toString()).streams as {
+      codec_type: string;
+      duration: string;
+      width?: number;
+      height?: number;
+    }[];
+    expect(streams.map((x) => x.codec_type)).toEqual([...expected]);
+    for (const x of streams) expect(Math.abs(Number(x.duration) - 1)).toBeLessThan(0.05);
+    if (at.includes("bbox")) expect([streams[0]?.width, streams[0]?.height]).toEqual([160, 120]);
+  }
+  const dest = join(dir, "untouched");
+  writeFileSync(dest, "safe");
+  for (const at of ["path=1", "t=5,7", "path=1&t=0,1&bbox=0,0,1,1", "t=0,0.5;t=1,1.5"]) {
+    expect((await cmd("resolve", `${h}?${at}`, "--out", dest)).code).not.toBe(0);
+  }
+  const request = await invoke({
+    registry: buildRegistry(),
+    verb: "resolve",
+    args: { anchor: h, out: dest },
+    caller: { actor: null, tty: false, profile: "reader", kind: "script", session: null, basis: [] },
+    root,
+    env: process.env,
+    cwd: dir,
+    history: false,
+    via: "over HTTP",
+  });
+  expect(request.envelope.ok).toBe(false);
+  expect(readFileSync(dest, "utf8")).toBe("safe");
+});
+
+test("by-offset ISO movie reads yield the same facts, hashes and track bytes even with a 64-bit payload box", async () => {
+  for (const [name, mime] of [
+    ["countdown.mp4", "video/mp4"],
+    ["subtitled.mp4", "video/mp4"],
+    ["synthetic-audio.m4a", "audio/mp4"],
+    ["harbour-clip.mov", "video/quicktime"],
+  ] as const) {
+    const file = join(TESTDATA, "synthetic", name);
+    const bytes = readFileSync(file);
+    const direct = await intrinsicsOf(bytes, mime);
+    const offset = await intrinsicsOfFile(file, bytes.length, mime);
+    expect(offset?.value).toEqual(direct.value);
+    for (const [i, part] of offset!.constituents.entries()) {
+      expect(part.read()).toEqual(direct.constituents[i]!.read());
+      expect(await blake3Hex(part.read())).toBe(part.blake3);
+    }
+  }
+  const virtualSize = 2 ** 33 + 16;
+  const first = Buffer.alloc(32);
+  first.writeUInt32BE(16, 0);
+  first.write("ftyp", 4);
+  first.writeUInt32BE(1, 16);
+  first.write("mdat", 20);
+  first.writeBigUInt64BE(BigInt(virtualSize - 16), 24);
+  const file = {
+    size: virtualSize,
+    read: (offset: number, length: number) => {
+      expect(length).toBeLessThanOrEqual(16);
+      return first.subarray(offset, offset + length);
+    },
+  };
+  expect((await mediaFromSource(file))?.facts).toEqual({});
+  first.writeBigUInt64BE(BigInt(virtualSize), 24);
+  await expect(mediaFromSource(file)).rejects.toThrow("invalid box size");
+});

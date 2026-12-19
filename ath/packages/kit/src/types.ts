@@ -133,6 +133,8 @@ export interface KitCtx {
   cwd: string;
   /** `--json` was passed: the command's text renderer is skipped. */
   json: boolean;
+  /** Set only for a request made over a transport. No local output files there. */
+  via?: string;
   /** Ask at the terminal; null at end of input. Absent for non-terminal callers. */
   confirm?: (prompt: string) => Promise<string | null>;
   /** `ath <words>`, for messages. */
