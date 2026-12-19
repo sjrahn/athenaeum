@@ -6,7 +6,7 @@
     "useIgnoreFile": true
   },
   "files": {
-    "includes": ["packages/**", "test/**", "!test/fixtures", "!packages/scanner/test/fixtures"]
+    "includes": ["bin/compile.ts", "packages/**", "test/**", "!test/fixtures", "!packages/scanner/test/fixtures"]
   },
   "formatter": {
     "enabled": true,

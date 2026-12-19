@@ -52,6 +52,7 @@
     }
   },
   "include": [
+    "bin/compile.ts",
     "packages",
     "test",
     "types.d.ts"

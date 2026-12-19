@@ -6,7 +6,7 @@ gates, on the foundations of the `ita` CLI. Nothing here acquires: artifacts and
 
 ```
 bun install
-bin/ath whoami                        # or: bun run build && dist/ath whoami
+bin/ath whoami                        # or: bun run build && dist/ath whoami on Linux x64
 ```
 
 ## Resolving a recording
@@ -81,3 +81,5 @@ For a separate test of the handlers on a host that forbids listeners, run
 `bun test --preload ./test/in-process.ts`. This test-only transport delivers real Request
 and Response objects in memory, including errors, client forwarding and daemon recovery.
 It cannot check OS permissions or real listeners. Use `bun run check` to exercise both.
+
+The Linux builds use the Bun runtime in `package.json`'s `packageManager` field. Both cross-compilers use the same pin. For a native binary on the current host, run `bun build --compile packages/cli/src/main.ts --outfile dist/ath-native`. Run the native binary's `whoami` on that host.
