@@ -3,7 +3,7 @@ import type { ByteSource } from "@ath/kit/fs.ts";
 // its surface or hint ops, its container role and its intrinsics op; importing it registers them and the surface
 // and hint ops. `intrinsicsOf` is a record's `intrinsics` (§8.2.1): the op, mime, size, encoding for text, the
 // format's facts, then its constituents.
-import { fileSource, oneBuffer } from "@ath/kit/fs.ts";
+import { bytesSource, fileSource, oneBuffer } from "@ath/kit/fs.ts";
 import { csvIntrinsics } from "./csv/intrinsics.ts";
 import "./csv/parse.ts";
 import { AthError } from "@ath/kit/errors.ts";
@@ -20,6 +20,7 @@ import {
   registerFormat,
   textEncoding,
 } from "./format.ts";
+import { inlineAssets } from "./html/assets.ts";
 import { htmlIntrinsics } from "./html/intrinsics.ts";
 import "./html/text.ts";
 import { rasterIntrinsics } from "./image/image.ts";
@@ -330,7 +331,12 @@ async function nest(cs: Constituent[], above: ReadonlySet<string>, walk: Walk): 
       let own: Constituent[];
       try {
         let projection: IntrinsicsResult | null = null;
-        if (c.open && f.fromSource && (c.size ?? 0) > Math.min(oneBuffer.most, 8 * 1024 * 1024)) {
+        if (f.name === "html") {
+          // Only paths and decoded assets survive nesting. Do not build an unused
+          // DOM and byte map for a page that can contain gigabytes of inline data.
+          if (c.open && (c.size ?? 0) > Math.min(oneBuffer.most, 8 * 1024 * 1024)) source = await c.open();
+          projection = { facts: {}, constituents: await inlineAssets(source ?? bytesSource(c.read())) };
+        } else if (c.open && f.fromSource && (c.size ?? 0) > Math.min(oneBuffer.most, 8 * 1024 * 1024)) {
           source = await c.open();
           if (mime === "application/zip") mime = zipKindFrom(zipNames(source), peek);
           projection = (await formatOf(mime).fromSource?.(source, mime)) ?? null;

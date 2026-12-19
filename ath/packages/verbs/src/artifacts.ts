@@ -16,6 +16,7 @@ import {
   type Site,
   type Tree,
 } from "@ath/custody";
+import { htmlAssetTo } from "@ath/engine/formats/html/assets.ts";
 import { type Format, formatOf, intrinsicsOf, Parses } from "@ath/engine/formats/index.ts";
 import { mboxMemberTo } from "@ath/engine/formats/mail/window.ts";
 import type { AudioSelection, Recogniser } from "@ath/engine/formats/media/hints.ts";
@@ -124,6 +125,7 @@ export function resolver(
           ? mime
           : sniffMime(source.read(0, Math.min(source.size, 65536)), containers().get(hash)?.[0]?.path.split("/").pop()),
       );
+      if (format.name === "html") return htmlAssetTo(source, path, sink);
       if (format.name === "mbox") return mboxMemberTo(source, path, sink);
       if (["zip", "epub", "ooxml"].includes(format.name)) return zipMemberTo(source, path, sink);
       if (format.name === "media" && format.fromSource) {
