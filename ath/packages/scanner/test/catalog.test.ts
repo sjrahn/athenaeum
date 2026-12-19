@@ -158,6 +158,7 @@ test("an unrecognized binary yields a null mime_claim and isn't counted in `snif
 test("chmod on an already-known identity refreshes mode (and ctime) with zero re-hash", async () => {
   const root = await tmpTree();
   const abs = await put(root, "a.txt", "stable content", MT);
+  await chmod(abs, 0o640); // distinct even when the creating process uses umask 077
   await runScan(root);
 
   const before = await loadState(join(root, MANIFEST_DIRNAME), root);

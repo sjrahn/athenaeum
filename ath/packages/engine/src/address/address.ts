@@ -46,7 +46,16 @@ export function fmt(n: number): string {
 }
 
 /** A time in seconds in its shortest form. */
-const fmtTime = (n: number): string => (Object.is(n, -0) ? "0" : String(n));
+function fmtTime(n: number): string {
+  // The input grammar has no exponent. Expand the shortest decimal rather than rounding a tiny interval to zero.
+  const raw = String(n);
+  const e = raw.indexOf("e");
+  if (e < 0) return raw;
+  const digits = raw.slice(0, e).replace(".", "");
+  const point = 1 + Number(raw.slice(e + 1));
+  if (point <= 0) return `0.${"0".repeat(-point)}${digits}`;
+  return digits.padEnd(point, "0");
+}
 
 function num(s: string, what: string): number {
   if (!/^\d+(\.\d+)?$/.test(s)) bad(`${what} is not a non-negative number: '${s}'`);

@@ -118,3 +118,12 @@ describe("address", () => {
     ).toEqual([0.1, 0.1, 0.4, 0.3]);
   });
 });
+
+test("the shortest time remains a decimal at both exponent boundaries", () => {
+  for (const at of ["t=0.0000001,0.0000009", "t=0.00000001234,0.000001", "t=1,1000000000000000000000", "path=1&t=0.0,0.0000001000001"]) {
+    const canonical = canonicalAt(at);
+    expect(canonical).not.toContain("e");
+    expect(canonicalAt(canonical)).toBe(canonical);
+    expect(parseAddress(canonical)).toEqual(parseAddress(at));
+  }
+});
