@@ -50,6 +50,8 @@ export const verifyCommand = defineCommand({
           detail: z.string(),
           ruling: z.string().optional(),
           deferred: z.string().optional(),
+          reason: z.string().optional(),
+          instance: z.string().optional(),
         }),
       ),
       counts: z.record(z.string(), z.number()),
@@ -105,7 +107,9 @@ export const verifyCommand = defineCommand({
       }
     }
     for (const x of d.demand)
-      io.out(`demand ${x.kind.padEnd(11)} ${x.subject} ${x.detail}${x.deferred ? ` (deferred by ${x.deferred})` : ""}\n`);
+      io.out(
+        `demand ${x.kind.padEnd(11)} ${x.instance ? `${x.instance}/` : ""}${x.subject} ${x.detail}${x.reason ? ` (${x.reason})` : ""}${x.deferred ? ` (deferred by ${x.deferred})` : ""}\n`,
+      );
     io.out(
       `${
         Object.entries(d.counts)

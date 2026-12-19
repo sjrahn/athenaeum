@@ -9,9 +9,10 @@ import { type EntryState, entryState, type Locate, type Target } from "@ath/engi
 import { type DemandItem, demand } from "@ath/engine/graph/demand.ts";
 import { authorshipProblem, entityView, type Held, type Line, passIds } from "@ath/engine/graph/entity.ts";
 import { suggestMoves } from "@ath/engine/graph/move.ts";
+import { reviewDemand } from "@ath/engine/graph/review.ts";
 import { distrusts, type Ruling, rulingsOf } from "@ath/engine/graph/rulings.ts";
 import { type Statuses, statuses } from "@ath/engine/graph/status.ts";
-import { chain, entityNames, holdings, type Instance, ownRecords, recordView } from "@ath/engine/instance/instance.ts";
+import { entityNames, holdings, type Instance, recordView } from "@ath/engine/instance/instance.ts";
 import { passOf } from "@ath/engine/pass/coverage.ts";
 import { readingAt, scopeAt } from "@ath/engine/record/tree.ts";
 import { type DScope, positional } from "@ath/engine/structure/derive.ts";
@@ -265,20 +266,10 @@ async function graphWithIndex(ctx: KitCtx, inst: Instance, index: ReturnType<typ
     },
   );
   const pins = { corpus: await pin(v, "corpus"), graph: await pin(v, "graph") };
-  const passes: { subject: string; id: string; vocab: string; current: string }[] = [];
-  for (const x of chain(inst).slice(0, 1))
-    for (const h of ownRecords(x))
-      for (const [id, p] of Object.entries(recordView(inst, h)?.record.passes ?? {}))
-        passes.push({ subject: h, id, vocab: p.vocab, current: pins.corpus });
-  for (const [name, lines] of entities)
-    for (const h of lines)
-      if (h.line.pred === "pass" && h.instance === inst.config.name)
-        passes.push({
-          subject: name,
-          id: String((h.line.val as { id: string }).id),
-          vocab: String((h.line.val as { vocab: string }).vocab),
-          current: pins.graph,
-        });
-  const dm = demand({ statuses: st, entities, vocab: v, passes, rulings });
+  const reviews = await reviewDemand(inst, ctx.host, v, entities, d.passes);
+  const owners = new Map<string, string>();
+  for (const [h, x] of held) if (x !== inst) owners.set(h, x.config.name);
+  for (const [name, lines] of entities) if (lines[0] && lines[0].instance !== inst.config.name) owners.set(name, lines[0].instance);
+  const dm = demand({ statuses: st, entities, vocab: v, reviews, rulings, owners });
   return { inst, locate, entities, rulings, states, statuses: st, demand: dm, pins, viewer: vw, close: () => index.close() };
 }

@@ -28,7 +28,7 @@ import { readingCheck, unreadUnits } from "@ath/engine/pass/reading-check.ts";
 import { applyStaged, changedReadings } from "@ath/engine/pass/sign.ts";
 import { dropStaged, nextId, openPasses, readStaged, type StagedPass, writeStaged } from "@ath/engine/pass/staging.ts";
 import { parseInput, type Reading, type Scope, validateRecord } from "@ath/engine/record/document.ts";
-import { pin } from "@ath/engine/vocab/terms.ts";
+import { rememberVocabulary } from "@ath/engine/vocab/history.ts";
 import { defineCommand } from "@ath/kit/define.ts";
 import { AthError } from "@ath/kit/errors.ts";
 import { blake3Hex } from "@ath/kit/hash.ts";
@@ -124,7 +124,7 @@ export const passOpen = defineCommand({
       const index = custodyIndex(ctx);
       let vocab: string;
       try {
-        vocab = await pin(viewer(inst, resolver(ctx, inst, index).resolve).vocab.vocab, "graph");
+        vocab = await rememberVocabulary(ctx.host, viewer(inst, resolver(ctx, inst, index).resolve).vocab.vocab, "graph");
       } finally {
         index.close();
       }
@@ -150,7 +150,7 @@ export const passOpen = defineCommand({
     const index = custodyIndex(ctx);
     let vocab: string;
     try {
-      vocab = await pin(viewer(inst, resolver(ctx, inst, index).resolve).vocab.vocab, "corpus");
+      vocab = await rememberVocabulary(ctx.host, viewer(inst, resolver(ctx, inst, index).resolve).vocab.vocab, "corpus");
     } finally {
       index.close();
     }

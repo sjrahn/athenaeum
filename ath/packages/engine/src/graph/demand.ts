@@ -15,16 +15,18 @@ export interface DemandItem {
   /** The ruling that created it (seek), or that defers it. */
   ruling?: string;
   deferred?: string;
+  reason?: string;
+  instance?: string;
 }
 
-export const demandKey = (d: DemandItem) => `${d.kind}:${d.subject}:${d.detail}`;
+export const demandKey = (d: DemandItem) => `${d.instance ? `${d.instance}/` : ""}${d.kind}:${d.subject}:${d.detail}`;
 
 export interface DemandInput {
   statuses: Statuses;
   entities: Map<string, Held[]>;
   vocab: Vocabulary;
-  /** Every pass, record or entity, with the pin it read against and the current pin of its side. */
-  passes: { subject: string; id: string; vocab: string; current: string }[];
+  reviews: DemandItem[];
+  owners?: Map<string, string>;
   rulings: readonly Ruling[];
 }
 
@@ -68,7 +70,7 @@ export function demand(d: DemandInput): DemandItem[] {
     );
   for (const [entity, lines] of d.entities)
     for (const p of owesOf(kindsOf(lines, d.vocab), d.vocab)) if (!has(entity, p)) out.push({ kind: "search", subject: entity, detail: p });
-  for (const p of d.passes) if (p.vocab !== p.current) out.push({ kind: "re-run", subject: p.subject, detail: p.id });
+  out.push(...d.reviews);
   for (const r of d.rulings) {
     if (r.pred !== "seek") continue;
     const sel = r.val.select as Record<string, unknown>;
@@ -82,6 +84,10 @@ export function demand(d: DemandInput): DemandItem[] {
         if (!has(sel.entity.replace(/^ath:\/\//, ""), p))
           out.push({ kind: "seek", subject: sel.entity.replace(/^ath:\/\//, ""), detail: p, ruling: r.id });
   }
+  for (const item of out) {
+    const owner = d.owners?.get(item.subject);
+    if (owner && item.kind !== "re-run" && item.kind !== "seek") item.instance = owner;
+  }
   // decline removes, defer orders after everything not deferred
   const matches = (r: Ruling, x: DemandItem): boolean => {
     const on = typeof r.val.on === "string" ? r.val.on.replace(/^ath:\/\//, "") : null;
@@ -91,6 +97,7 @@ export function demand(d: DemandInput): DemandItem[] {
     if (sel && typeof sel.kind === "string" && !kindsOf(d.entities.get(x.subject) ?? [], d.vocab).includes(sel.kind)) return false;
     return on !== null || !!sel;
   };
+  out.sort((a, b) => (demandKey(a) < demandKey(b) ? -1 : demandKey(a) > demandKey(b) ? 1 : 0));
   const kept = out.filter((x) => !d.rulings.some((r) => r.pred === "decline" && matches(r, x)));
   for (const x of kept) {
     const r = d.rulings.find((y) => y.pred === "defer" && matches(y, x));

@@ -24,6 +24,8 @@ export interface Instance {
   readonly: boolean;
   /** The commit a base is read at. */
   commit?: string;
+  /** Local Git repository of a materialised base. Only its pinned files supply instance data. */
+  repository?: string;
 }
 
 const run = (argv: string[], cwd?: string, stdin?: Uint8Array) => {
@@ -84,7 +86,7 @@ export function openInstance(root: string, host: HostPaths, candidate?: Instance
       if (!existsSync(path)) throw new AthError("CONFIG", `${file}: the base at ${config.extends.path} (${path}) is missing`);
       base = load(materialise(host, path, config.extends.commit, file), true, config.extends.commit, path);
     }
-    return { root: dir, config, base, readonly, ...(commit ? { commit } : {}) };
+    return { root: dir, config, base, readonly, ...(commit ? { commit, repository: origin } : {}) };
   };
   return load(resolve(root), false);
 }
