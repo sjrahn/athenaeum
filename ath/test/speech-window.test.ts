@@ -3,6 +3,7 @@ import { copyFileSync, existsSync, mkdirSync, readFileSync, rmSync, writeFileSyn
 import { join } from "node:path";
 import { hintAt, Parses } from "@ath/engine/formats/index.ts";
 import { bindRecogniser } from "@ath/engine/formats/media/hints.ts";
+import { oneBuffer } from "@ath/kit/fs.ts";
 import { blake3Hex } from "@ath/kit/hash.ts";
 import { ath, scratch, TESTDATA } from "./harness.ts";
 
@@ -45,10 +46,34 @@ test("a host recogniser receives only one second of audio, no video or command f
     expect(streams[0].codec_type).toBe("audio");
     expect(Number(streams[0].duration)).toBe(1);
     rmSync(received);
-    for (const at of ["t=0,0.5&bbox=0,0,0.5,1", "path=0&t=0,0.5", "path=9&t=0,0.5", "t=3,4"]) {
+    const previous = oneBuffer.most;
+    try {
+      oneBuffer.most = 16;
+      const track = await run("propose", h, "path=1&t=0.5,1.5");
+      expect(track.code, track.stdout).toBe(0);
+      const hints = (track.json() as { data: { hints: { op: string; units: unknown[] }[] } }).data.hints;
+      expect(hints.find((row) => row.op === "audio.speech@1")?.units).toEqual([{ at: "path=1&t=0.75,1.25", text: words }]);
+      expect(readFileSync(received).subarray(0, 4).toString()).toBe("RIFF");
+      rmSync(received);
+    } finally {
+      oneBuffer.most = previous;
+    }
+    for (const at of [
+      "t=0,0.5&bbox=0,0,0.5,1",
+      "path=0&t=0,0.5",
+      "path=9&t=0,0.5",
+      "t=3,4",
+      "t=0,1;path=9&t=0,1",
+      "t=0,1;t=1,2&bbox=0,0,0.5,1",
+      "path=1&t=0,1;path=0&t=1,2",
+    ]) {
       await run("propose", h, at);
       expect(existsSync(received)).toBe(false);
     }
+    writeFileSync(client, `console.log("diagnostic with private content")`);
+    const bad = await run("propose", h, "t=0.5,1.5");
+    expect(bad.code).not.toBe(0);
+    expect(bad.stdout + bad.stderr).not.toContain("private content");
     expect(readFileSync(join(root, "corpus/records", h.slice(0, 2), `${h}.yaml`))).toEqual(before);
   } finally {
     bindRecogniser(null);

@@ -18,13 +18,13 @@ import {
 } from "@ath/custody";
 import { type Format, formatOf, intrinsicsOf, Parses } from "@ath/engine/formats/index.ts";
 import { mboxMemberTo } from "@ath/engine/formats/mail/window.ts";
-import { type AudioSelection, bindRecogniser } from "@ath/engine/formats/media/hints.ts";
+import type { AudioSelection, Recogniser } from "@ath/engine/formats/media/hints.ts";
 import { sniffMime } from "@ath/engine/formats/sniff.ts";
 import { zipMemberTo } from "@ath/engine/formats/zip/roster.ts";
 import { containersIndex, type Instance, recordView } from "@ath/engine/instance/instance.ts";
 import { readingOp } from "@ath/engine/pass/reading-check.ts";
 import { AthError } from "@ath/kit/errors.ts";
-import { oneBuffer } from "@ath/kit/fs.ts";
+import { type ByteSource, oneBuffer } from "@ath/kit/fs.ts";
 import { readAll } from "@ath/kit/source.ts";
 import type { KitCtx } from "@ath/kit/types.ts";
 import { renderMedia } from "./media-render.ts";
@@ -181,6 +181,17 @@ export const selectSpeech: AudioSelection = async (bytes, r) => {
   const mime = sniffMime(bytes);
   if (formatOf(mime).name !== "media") return null;
   const intr = (await intrinsicsOf(bytes, mime)).value;
+  return selectSourceSpeech(bytes, intr, r);
+};
+
+export async function selectSourceSpeech(
+  bytes: ByteSource | Uint8Array,
+  intr: Record<string, unknown>,
+  r: Parameters<AudioSelection>[1],
+): ReturnType<AudioSelection> {
+  if (r.bbox || (!r.whole && !r.t)) return null;
+  const mime = String(intr.mime);
+  if (formatOf(mime).name !== "media") return null;
   const indexed = (intr.constituents ?? []) as { path: string; intrinsics?: { type?: string; duration?: number } }[];
   const audio = indexed.filter((t) => t.intrinsics?.type === "audio" && (r.path === undefined || r.path === t.path));
   if (indexed.length && audio.length !== 1) return null;
@@ -195,15 +206,14 @@ export const selectSpeech: AudioSelection = async (bytes, r) => {
   const hz = timing.source.clock[1];
   if (first / hz < t[0] || last / hz > t[1]) return null;
   return { bytes: clip.bytes, mime: clip.info.mime, origin: first / hz, end: last / hz };
-};
+}
 
 /** Bind what `host.yaml` names: `speech: {command: [argv…]}`, a recogniser that reads the recording on stdin and
  * prints the regions it heard as JSON, `[{"start": s, "end": e, "text": "…"}]`. */
-export function bindHost(ctx: KitCtx): void {
+export function hostRecogniser(ctx: KitCtx): Recogniser | null {
   const p = join(ctx.host.config, "host.yaml");
   if (!existsSync(p)) {
-    bindRecogniser(null);
-    return;
+    return null;
   }
   let doc: { speech?: { command?: unknown } } | null;
   try {
@@ -213,18 +223,22 @@ export function bindHost(ctx: KitCtx): void {
   }
   const argv = doc?.speech?.command;
   if (argv === undefined) {
-    bindRecogniser(null);
-    return;
+    return null;
   }
   if (!Array.isArray(argv) || !argv.every((a) => typeof a === "string") || !argv.length)
     throw new AthError("CONFIG", `${p}: speech.command is a list of strings`);
-  bindRecogniser(async (bytes) => {
+  return async (bytes) => {
     const r = Bun.spawnSync(argv as string[], { stdin: new Blob([bytes as unknown as ArrayBuffer]), stdout: "pipe", stderr: "pipe" });
     if (r.exitCode !== 0) throw new AthError("EXTERNAL", `the recogniser exited ${r.exitCode}`);
-    const out = JSON.parse(r.stdout.toString()) as { start: number; end: number; text: string }[];
+    let out: unknown;
+    try {
+      out = JSON.parse(r.stdout.toString());
+    } catch {
+      throw new AthError("EXTERNAL", "the recogniser returned an invalid response");
+    }
     if (!Array.isArray(out)) throw new AthError("EXTERNAL", "the recogniser printed no list of regions");
     return out;
-  }, selectSpeech);
+  };
 }
 
 // Verify custody even for an image or movie which needs no text parser. Do not allocate

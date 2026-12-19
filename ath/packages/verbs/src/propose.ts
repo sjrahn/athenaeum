@@ -3,13 +3,18 @@
 // each scope with the hint text at its address, for a reader to stage, correct and sign. Nothing proposed is
 // derived, stored or cited unsigned.
 import { defineContract, z } from "@ath/contracts";
+import type { Opened } from "@ath/custody";
 import { contains, parseAddress } from "@ath/engine/address/address.ts";
-import { formatOf, hintAt, Parses } from "@ath/engine/formats/index.ts";
+import { regionProblem } from "@ath/engine/address/anchor.ts";
+import { formatOf, type Hint, hintAt, intrinsicsOf, intrinsicsOfSource, Parses } from "@ath/engine/formats/index.ts";
+import { recogniseSelection, subtitleHint } from "@ath/engine/formats/media/hints.ts";
+import { sniffMime } from "@ath/engine/formats/sniff.ts";
 import { containersIndex, holdings, recordView, resolvePrefix } from "@ath/engine/instance/instance.ts";
 import { type DScope, positional } from "@ath/engine/structure/derive.ts";
 import { defineCommand } from "@ath/kit/define.ts";
 import { AthError } from "@ath/kit/errors.ts";
-import { bindHost, resolver } from "./artifacts.ts";
+import { readAll } from "@ath/kit/source.ts";
+import { hostRecogniser, resolver, selectSourceSpeech } from "./artifacts.ts";
 import { custodyIndex, instanceOf } from "./context.ts";
 import { viewer } from "./view.ts";
 
@@ -42,20 +47,75 @@ export const proposeCommand = defineCommand({
   }),
   async run(ctx, a) {
     const inst = instanceOf(ctx);
-    bindHost(ctx);
-    const hash = resolvePrefix(a.subject, new Set([...holdings(inst).keys(), ...containersIndex(inst).keys()]));
-    const mime = recordView(inst, hash)?.record.intrinsics?.mime;
-    if (typeof mime !== "string") throw new AthError("NOT_FOUND", `${hash} has no record of its own to say what it is`);
-    const format = formatOf(mime);
-    if (format.class !== "rendered")
-      throw new AthError("USAGE", `${mime} is ${format.class ?? "unregistered"}: its parse is its reading, and nothing is proposed`);
+    const hash =
+      /^[0-9a-f]{64}$/.test(a.subject) && recordView(inst, a.subject)
+        ? a.subject
+        : resolvePrefix(a.subject, new Set([...holdings(inst).keys(), ...containersIndex(inst).keys()]));
+    const regions = parseAddress(a.at).regions;
     const index = custodyIndex(ctx);
+    let opened: Opened | undefined;
     try {
       const res = resolver(ctx, inst, index);
-      const { bytes } = await res.resolve(hash);
-      const view = await viewer(inst, res.resolve).view(hash);
-      const parses = new Parses(bytes);
-      const regions = parseAddress(a.at).regions;
+      let intr = recordView(inst, hash)?.record.intrinsics;
+      if (!intr) {
+        opened = await res.open(hash);
+        const { source } = opened;
+        const name = containersIndex(inst).get(hash)?.[0]?.path.split("/").pop();
+        const detected = sniffMime(source.read(0, Math.min(source.size, 65536)), name);
+        if (formatOf(detected).class !== "rendered") throw new AthError("USAGE", `${detected} gives no reading hints`);
+        intr = ((await intrinsicsOfSource(source, detected)) ?? (await intrinsicsOf(readAll(source), detected))).value;
+      }
+      const mime = String(intr.mime);
+      const format = formatOf(mime);
+      if (format.class !== "rendered")
+        throw new AthError("USAGE", `${mime} is ${format.class ?? "unregistered"}: its parse is its reading, and nothing is proposed`);
+      for (const r of regions) {
+        const issue = regionProblem(intr, r);
+        if (issue) throw new AthError("USAGE", issue);
+      }
+      opened ??= await res.open(hash);
+      const { source } = opened;
+      const view = await viewer(inst, res.resolve, { hash, intrinsics: intr }).view(hash);
+      if (format.name === "media") {
+        const hints: ({ op: string } & Hint)[] = [];
+        // Each invocation has its own host binding. Validate every region before the
+        // first disclosure, and never let a crop trigger speech or subtitle access.
+        const client = regions.every((r) => !r.bbox && (r.whole || r.t)) ? hostRecogniser(ctx) : null;
+        if (client) {
+          const selections = [];
+          for (const region of regions) selections.push(await selectSourceSpeech(source, intr, region));
+          if (selections.every(Boolean)) {
+            const replies: Hint[] = [];
+            for (const [i, region] of regions.entries()) {
+              const h = await recogniseSelection(client, region, selections[i]!);
+              if (!h) break;
+              replies.push(h);
+            }
+            if (replies.length === regions.length)
+              hints.push({ op: "audio.speech@1", text: replies.map((h) => h.text).join("\n"), units: replies.flatMap((h) => h.units) });
+          }
+        }
+        const tracks = (intr.constituents ?? []) as { intrinsics?: { type?: string } }[];
+        if (tracks.some((t) => t.intrinsics?.type === "subtitle" || t.intrinsics?.type === "text")) {
+          const h = subtitleHint(source, regions);
+          if (h) hints.push({ op: "media.subtitles@1", ...h });
+        }
+        const tree = [];
+        if (view.tree.kind === "proposed") {
+          for (const { scope, path } of positional(view.tree.scopes as DScope[])) {
+            if (!contains(a.at, scope.at)) continue;
+            // Only reuse hints within this call's selection. Do not invoke a
+            // recogniser again for an unrequested track or an enclosing scope.
+            const text = hints
+              .flatMap((h) => h.units)
+              .filter((u) => contains(scope.at, u.at))
+              .map((u) => u.text);
+            tree.push({ position: path.join("/"), form: scope.form, at: scope.at, fields: scope.fields, hint: text.join("\n") || null });
+          }
+        }
+        return { data: { hash, at: a.at, shape: view.shape.shape, hints, tree } };
+      }
+      const parses = new Parses(readAll(source));
       const hints = [];
       for (const op of format.ops) {
         const h = await hintAt(parses, op, regions);
@@ -64,12 +124,12 @@ export const proposeCommand = defineCommand({
       const tree = [];
       if (view.tree.kind === "proposed")
         for (const { scope, path } of positional(view.tree.scopes as DScope[])) {
-          if (format.name === "media" && !contains(a.at, scope.at)) continue;
           const h = format.ops[0] ? await hintAt(parses, format.ops[0], parseAddress(scope.at).regions) : null;
           tree.push({ position: path.join("/"), form: scope.form, at: scope.at, fields: scope.fields, hint: h?.text ?? null });
         }
       return { data: { hash, at: a.at, shape: view.shape.shape, hints, tree } };
     } finally {
+      opened?.source.close();
       index.close();
     }
   },

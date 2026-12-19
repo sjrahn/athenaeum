@@ -5,7 +5,7 @@ import { join } from "node:path";
 import { hintAt, opProblem, Parses, surfaceAt } from "@ath/engine/formats/index.ts";
 import { type JsonDoc, parseJson } from "@ath/engine/formats/json/json.ts";
 import { parseMarkdown } from "@ath/engine/formats/markdown/markdown.ts";
-import { bindRecogniser } from "@ath/engine/formats/media/hints.ts";
+import { bindRecogniser, subtitleHint } from "@ath/engine/formats/media/hints.ts";
 import { parseVcard } from "@ath/engine/formats/vcard/vcard.ts";
 import { TESTDATA } from "./harness.ts";
 
@@ -131,6 +131,31 @@ describe("hint ops", () => {
     expect(ch.text.length).toBeGreaterThan(0);
     expect(ch.units.every((u) => u.at.startsWith("path=text/titlepage.xhtml&bytes="))).toBe(true);
   });
+  test("subtitle proposals read the movie index and the selected packets without scanning the recording", async () => {
+    const mp4 = await read("subtitled.mp4");
+    const early = Buffer.from(mp4).indexOf("High water at the quay");
+    const later = Buffer.from(mp4).indexOf("Berth A2 is free");
+    expect(early).toBeGreaterThan(0);
+    expect(later).toBeGreaterThan(0);
+    const reads: [number, number][] = [];
+    const source = {
+      size: mp4.length,
+      read(offset: number, n: number) {
+        reads.push([offset, offset + n]);
+        return mp4.subarray(offset, offset + n);
+      },
+    };
+    expect(subtitleHint(source, [{ t: [0, 2], bbox: [0, 0, 0.5, 1] }])).toBeNull();
+    expect(subtitleHint(source, [{ t: [0, 1] }, { path: "0", t: [1, 2] }])).toBeNull();
+    expect(reads).toHaveLength(0);
+    expect(subtitleHint(source, [{ t: [0.9, 2] }])?.text).toBe("Berth A2 is free");
+    const accessed = (offset: number) => reads.some(([a, b]) => a <= offset && offset < b);
+    expect(accessed(early)).toBe(false);
+    expect(accessed(later)).toBe(true);
+    const bad = mp4.slice();
+    bad[later - 2] = 255; // an encoded length must never spill into the next packet
+    expect(await hintAt(new Parses(bad), "media.subtitles@1", [{ t: [0.9, 2] }])).toBeNull();
+  });
   test("media.subtitles@1: candidate regions t=a,b with an embedded track's text; audio.speech@1 through a bound recogniser", async () => {
     const mp4 = await read("subtitled.mp4");
     const h = (await hintAt(new Parses(mp4), "media.subtitles@1", [{ whole: true }]))!;
@@ -139,8 +164,14 @@ describe("hint ops", () => {
       { text: "Berth A2 is free", at: "t=1,1.8" },
     ]);
     expect((await hintAt(new Parses(mp4), "media.subtitles@1", [{ t: [0.9, 2] }]))!.text).toBe("Berth A2 is free");
+    expect(await hintAt(new Parses(mp4), "media.subtitles@1", [{ t: [0, 2], bbox: [0, 0, 0.5, 1] }])).toBeNull();
+    expect(await hintAt(new Parses(mp4), "media.subtitles@1", [{ path: "0", t: [0, 2] }])).toBeNull();
     expect(await hintAt(new Parses(mp4), "audio.speech@1", [{ whole: true }])).toBeNull();
-    bindRecogniser(async () => [{ start: 0.25, end: 0.75, text: "ahoy" }]);
+    bindRecogniser(async (bytes, mime) => {
+      expect(bytes).toEqual(mp4);
+      expect(mime).toBe("video/mp4");
+      return [{ start: 0.25, end: 0.75, text: "ahoy" }];
+    });
     try {
       expect((await hintAt(new Parses(mp4), "audio.speech@1", [{ whole: true }]))!.units).toEqual([{ text: "ahoy", at: "t=0.25,0.75" }]);
     } finally {

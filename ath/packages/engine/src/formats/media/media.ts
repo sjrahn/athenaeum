@@ -183,16 +183,18 @@ async function isoMedia(b: Uint8Array, source: ByteSource = bytesSource(b)): Pro
 }
 
 /** Skip the payload boxes, load only the movie index and read the sample data at its original offsets. */
-export async function mediaFromSource(src: ByteSource): Promise<IntrinsicsResult | null> {
+export function movieIndex(src: ByteSource): Uint8Array | null | undefined {
   if (src.size < 12 || str4(src.read(0, 8), 4) !== "ftyp") return null;
   let moov: Uint8Array | undefined;
   for (let pos = 0; pos + 8 <= src.size; ) {
-    const header = src.read(pos, Math.min(16, src.size - pos));
+    const header = src.read(pos, 8);
     if (header.length < 8) throw new AthError("CONFLICT", "bmff: incomplete box header");
     const n = u32(header, 0);
     const wide = n === 1;
-    if (wide && header.length < 16) throw new AthError("CONFLICT", "bmff: incomplete extended box header");
-    const length = wide ? u64(header, 8) : n || src.size - pos;
+    if (wide && pos + 16 > src.size) throw new AthError("CONFLICT", "bmff: incomplete extended box header");
+    const extra = wide ? src.read(pos + 8, 8) : undefined;
+    if (extra && extra.length < 8) throw new AthError("CONFLICT", "bmff: incomplete extended box header");
+    const length = extra ? u64(extra, 0) : n || src.size - pos;
     if (!Number.isSafeInteger(length) || length < (wide ? 16 : 8) || length > src.size - pos)
       throw new AthError("CONFLICT", `bmff: invalid box size at ${pos}`);
     if (!moov && str4(header, 4) === "moov") {
@@ -202,6 +204,12 @@ export async function mediaFromSource(src: ByteSource): Promise<IntrinsicsResult
     }
     pos += length;
   }
+  return moov;
+}
+
+export async function mediaFromSource(src: ByteSource): Promise<IntrinsicsResult | null> {
+  const moov = movieIndex(src);
+  if (moov === null) return null;
   return moov ? isoMedia(moov, src) : { facts: {} };
 }
 
