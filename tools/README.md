@@ -24,8 +24,24 @@ Both CLIs come from ONE uv tool install of this directory (editable, so a
 `src/` edit is live in the installed CLIs without reinstalling):
 
 ```bash
-uv tool install --reinstall --editable "tools[capture,media,fingerprint]" --with cryptography
+uv tool install --reinstall --python 3.14 --editable "tools[capture,media,fingerprint]" --with cryptography
 ```
+
+Use Python 3.14 for the native image dependencies. On Python 3.15,
+installing Pillow's AVIF plugin may require compiling it against libavif.
+
+`uv tool install` resolves dependencies independently of `tools/uv.lock`.
+To reproduce the versions in the lockfile, run the CLIs from a synced
+project environment instead. From the repository root:
+
+```bash
+cd tools
+uv sync --frozen --python 3.14 --extra capture --extra media --extra fingerprint --extra crypto
+uv run --no-sync ath --help
+uv run --no-sync corpus --help
+```
+
+Run the sync command again after pulling a new lockfile.
 
 Consuming repos never vendor or path-depend on this package — the CLIs
 auto-discover the corpus root / instance config by cwd ($ATHENAEUM_ROOT overrides).

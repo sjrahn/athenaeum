@@ -47,7 +47,7 @@ carries current law only.
 pipeline, resolution, linting, views) CLIs:
 
 ```bash
-uv tool install --editable "tools[capture,media,fingerprint]"
+uv tool install --python 3.14 --editable "tools[capture,media,fingerprint]"
 ath init <path>        # scaffold a new instance
 ```
 
