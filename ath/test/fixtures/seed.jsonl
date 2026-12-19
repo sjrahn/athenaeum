@@ -1,9 +1,9 @@
-{"path":"household/athenaeum.yaml","blake3":"3c3e5c427cb6a96f4920aace7540356374f7994f0f82f07eb1979c37484ab1bb"}
+{"path":"household/athenaeum.yaml","blake3":"2f88e548576ad46295d533950286ce022fc0a8ada48b486a606164ef8aa75e47"}
 {"path":"household/corpus/records/0c/0c4efa1371eeacce3467e37e8af4cbabda275d74461cf25cb6dbf2dc68c24865.yaml","blake3":"7240527f6fd530071015e92a11b18cde9b27d86df292af64940c549e64b6235c"}
 {"path":"household/corpus/records/6a/6aa934e58bc0dff94e8cb1281ccb0066ff98c9346baca2c72d8764cce6244471.yaml","blake3":"1d7c3387210914452337092c6e44e118a67e05a6f00dffa51388ecaab4bcd98b"}
 {"path":"household/corpus/records/ad/ada2d918e9e268ac957f2e9140959a1805fb38e8b2f602a159098aafa8265014.yaml","blake3":"0f3ff30519576d1792794d8dbf632af21a65941e009fbbb7ae664650ffe6aa76"}
 {"path":"household/corpus/records/b3/b3387f8870076512d5cf1b322e65d2518171504a8236bc1dbe2ea7487d2bd1f8.yaml","blake3":"131aa4ed9c6437800378a906f9f80d05e61a12809e8627b951058d6f32342875"}
-{"path":"household/corpus/records/da/da7b858a7acc71ea1953f162369503c564bce9e6ec59ad1b717c6864ccaf34f0.yaml","blake3":"caa72708d2dc2c9e55e6b7c8c131764e534dea4b6b2800317e6a60e93d45d22d"}
+{"path":"household/corpus/records/da/da7b858a7acc71ea1953f162369503c564bce9e6ec59ad1b717c6864ccaf34f0.yaml","blake3":"837d23e3d2caab61a5ee270fb7cb8f137564b00f2534cc704dab6a28634e4b51"}
 {"path":"household/corpus/shapes/drive-export.jsonl","blake3":"c238cd01b07b8f1fa9ec7b2948d947b3abf9d0809bc9358e1a8496f0a19efb84"}
 {"path":"household/corpus/shapes/headed-sheet.jsonl","blake3":"382c2f8610d5707b18dd21d49a4a7906a0519a2427ada5e5e8da378bd7e9b185"}
 {"path":"household/corpus/shapes/messenger-thread.jsonl","blake3":"3a0f234680cb6dddffe033759f7f918f94b0b183428913a668243be4d4e0ea7c"}
@@ -59,7 +59,7 @@
 {"path":"reference/corpus/forms/topic.jsonl","blake3":"886a164736854d301997cb0cee92a86dafcb513e6c36872ec72780a3df75305c"}
 {"path":"reference/corpus/forms/value.jsonl","blake3":"f9055c586ec7185d42254dac5f70056b1dcb167e49587f2d7b389fc818572b07"}
 {"path":"reference/corpus/records/5e/5e6e497d934498fc49229ba8c594684114a1213426bc1ad0113718ae72794269.yaml","blake3":"86ed4e9327ba6639874ee4ff871a45f62f2082061260c747495dd8e2cc959ae2"}
-{"path":"reference/corpus/records/76/7684234e970a2940ac15d0974c20cded566641eefa6c5bcd5dd2ac45b1e396cc.yaml","blake3":"a12ab3a578929b3f1fed55e6d9547195afc305d05e3dc24ebfbe4083def280d5"}
+{"path":"reference/corpus/records/76/7684234e970a2940ac15d0974c20cded566641eefa6c5bcd5dd2ac45b1e396cc.yaml","blake3":"88af182f522c1bf71e3ed632b27ea9b0a467888b42c748ab26bb4b60785ff729"}
 {"path":"reference/corpus/shapes/agent-session.jsonl","blake3":"5c0622367310c9e54afc8dea13ce4071fc40489203e7216df0b7e11000381fba"}
 {"path":"reference/corpus/shapes/amazon-order-history.jsonl","blake3":"5db124aa3af65b177b4cfc408810e297e743cadabaf49e24038031b3db078a9c"}
 {"path":"reference/corpus/shapes/article-page.jsonl","blake3":"ebe96d95b03c161851f9e081a6f3fae23a88f8eccf6ed34b35f998bb2079a4ba"}

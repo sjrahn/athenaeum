@@ -5,6 +5,7 @@
 
 import { AthError } from "@ath/kit/errors.ts";
 import type { ByteSource } from "@ath/kit/fs.ts";
+import type { Sink, Source } from "@ath/kit/source.ts";
 
 export type J = Record<string, unknown>;
 export type FormatClass = "rendered" | "structured";
@@ -20,6 +21,10 @@ export interface Constituent {
   /** A part's own intrinsics, inline (§10.2.1). */
   intrinsics?: J;
   read: () => Uint8Array;
+  /** Optional random access for a nested archive or recording. Close after projection. */
+  open?: () => Promise<Source>;
+  /** Send the decoded part to a verified sink without materializing it. */
+  stream?: (sink: Sink) => void;
   /** The name the container gives it, to sniff by (§10.1.3). */
   name?: string;
   /** Its size, where the container says it without decoding it. */

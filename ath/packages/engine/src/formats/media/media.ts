@@ -163,7 +163,7 @@ async function track(source: ByteSource, b: Uint8Array, trak: Box, index: number
     });
     return out;
   };
-  return { path: String(index), blake3: h.digest(), kind: "part", intrinsics: facts, read };
+  return { path: String(index), blake3: h.digest(), kind: "part", intrinsics: facts, read, stream: visit };
 }
 
 async function isoMedia(b: Uint8Array, source: ByteSource = bytesSource(b)): Promise<IntrinsicsResult> {

@@ -5,11 +5,11 @@
 // decoded, and only an entry one buffer holds can be read whole.
 import { Readable, Writable } from "node:stream";
 import { pipeline } from "node:stream/promises";
-import { constants, createInflateRaw, createZstdDecompress, inflateRawSync } from "node:zlib";
+import { constants, crc32, createInflateRaw, createZstdDecompress, inflateRawSync } from "node:zlib";
 import { AthError } from "@ath/kit/errors.ts";
 import { type ByteSource, bytesSource, oneBuffer } from "@ath/kit/fs.ts";
 import { blake3Hex, blake3Stream } from "@ath/kit/hash.ts";
-import type { Sink } from "@ath/kit/source.ts";
+import { type Sink, type Source, spoolVerified } from "@ath/kit/source.ts";
 
 export interface MemberBytes {
   path: string;
@@ -20,6 +20,8 @@ export interface MemberBytes {
 interface Entry {
   path: string;
   method: number;
+  crc: number;
+  directory: number;
   compressed: number;
   size: number;
   localOffset: number;
@@ -34,6 +36,11 @@ const MAX16 = 0xffff;
 const MAX32 = 0xffffffff;
 /** How much of an entry is decoded and hashed at a time. */
 const CHUNK = 8 * 1024 * 1024;
+// Refuse deliberately excessive work before allocating decoders. The byte ceiling is per directory.
+// A small, very compressible text member is still useful and is bounded by its decoded size.
+const MAX_TOTAL = 2 ** 40;
+const MAX_ENTRIES = 1_000_000;
+const MAX_EXPANSION = 4096;
 
 /** The end-of-central-directory record: within the archive's last 22 bytes and the 65535 its comment may take. */
 function findEocd(src: ByteSource): { tail: Uint8Array; at: number; base: number } {
@@ -64,7 +71,8 @@ function directory(src: ByteSource): { count: number; size: number; offset: numb
     size = u64(rec, 40);
     offset = u64(rec, 48);
   }
-  if (offset + size > src.size) throw new AthError("CONFLICT", "zip: the central directory runs past the end of the archive");
+  if (![offset, size, count, offset + size].every(Number.isSafeInteger) || offset + size > base + at)
+    throw new AthError("CONFLICT", "zip: the central directory runs past the end of the archive");
   return { count, size, offset };
 }
 
@@ -105,6 +113,8 @@ function entriesOf(src: ByteSource): Entry[] {
     b = src.read(dir.offset + window, Math.min(dir.size - window, Math.max(65536, length)));
     if (b.length < length) throw new AthError("CONFLICT", "zip: short central directory read");
   };
+  if (dir.count > MAX_ENTRIES) throw new AthError("CONFLICT", "zip: entry count exceeds reader limit");
+  let decoded = 0;
   const out: Entry[] = [];
   let p = 0;
   const dec = new TextDecoder("utf-8");
@@ -120,11 +130,23 @@ function entriesOf(src: ByteSource): Entry[] {
     fetch(46 + nameLen + extraLen + commentLen);
     const nameBytes = b.subarray(p + 46, p + 46 + nameLen);
     const path = flags & 0x800 ? dec.decode(nameBytes) : latin.decode(nameBytes);
-    const e: Entry = { path, method: u16(b, p + 10), compressed: u32(b, p + 20), size: u32(b, p + 24), localOffset: u32(b, p + 42), flags };
+    const e: Entry = {
+      path,
+      crc: u32(b, p + 16),
+      directory: dir.offset,
+      method: u16(b, p + 10),
+      compressed: u32(b, p + 20),
+      size: u32(b, p + 24),
+      localOffset: u32(b, p + 42),
+      flags,
+    };
     if (e.size === MAX32 || e.compressed === MAX32 || e.localOffset === MAX32)
       extended(b.subarray(p + 46 + nameLen, p + 46 + nameLen + extraLen), e);
     if (![e.localOffset, e.compressed, e.size].every(Number.isSafeInteger) || e.localOffset + 30 + e.compressed > dir.offset)
       throw new AthError("CONFLICT", "zip: invalid entry size or offset");
+    decoded += e.size;
+    if (decoded > MAX_TOTAL || e.size > Math.max(64 * 1024 * 1024, e.compressed * MAX_EXPANSION))
+      throw new AthError("CONFLICT", "zip: decoded volume or expansion exceeds reader limit");
     out.push(e);
     p += 46 + nameLen + extraLen + commentLen;
   }
@@ -141,7 +163,12 @@ function dataStart(src: ByteSource, e: Entry): number {
   if (e.flags & 1 || u16(h, 6) & 1) throw new AthError("CONFLICT", "zip: encrypted member unsupported");
   if (u16(h, 8) !== e.method) throw new AthError("CONFLICT", "zip: local and central methods differ");
   const start = e.localOffset + 30 + u16(h, 26) + u16(h, 28);
-  if (start + e.compressed > src.size) throw new AthError("CONFLICT", "zip: truncated member");
+  if (start + e.compressed > e.directory) throw new AthError("CONFLICT", "zip: truncated member");
+  const flags = u16(h, 6);
+  if ((flags & 8) !== (e.flags & 8)) throw new AthError("CONFLICT", "zip: inconsistent descriptor flag");
+  if (!(flags & 8) && u32(h, 14) !== e.crc) throw new AthError("CONFLICT", "zip: local and central CRC differ");
+  const name = new TextDecoder(e.flags & 0x800 ? "utf-8" : "latin1").decode(src.read(e.localOffset + 30, u16(h, 26)));
+  if (name !== e.path) throw new AthError("CONFLICT", "zip: local and central names differ");
   return start;
 }
 
@@ -149,7 +176,7 @@ const unsupported = (e: Entry) => new AthError("CONFLICT", `zip: ${e.path} uses 
 
 /** An entry decoded whole: only one that one buffer holds. */
 function memberData(src: ByteSource, e: Entry): Uint8Array {
-  if (Math.max(e.size, e.compressed) > Math.max(oneBuffer.most, CHUNK))
+  if (Math.max(e.size, e.compressed) > oneBuffer.most)
     throw new AthError(
       "CONFLICT",
       `zip: ${e.path} is ${e.size} bytes, past the ${oneBuffer.most} one buffer holds, and is never read whole`,
@@ -161,7 +188,7 @@ function memberData(src: ByteSource, e: Entry): Uint8Array {
       data = raw;
       break;
     case 8:
-      data = new Uint8Array(inflateRawSync(raw));
+      data = new Uint8Array(inflateRawSync(raw, { maxOutputLength: Math.max(1, e.size) }));
       break;
     case 93:
       data = new Uint8Array(Bun.zstdDecompressSync(raw));
@@ -170,6 +197,7 @@ function memberData(src: ByteSource, e: Entry): Uint8Array {
       throw unsupported(e);
   }
   if (data.length !== e.size) throw new AthError("CONFLICT", `zip: ${e.path} decompressed to ${data.length} bytes, expected ${e.size}`);
+  if (crc32(data) !== e.crc) throw new AthError("CONFLICT", "zip: member CRC mismatch");
   return data;
 }
 
@@ -186,9 +214,11 @@ async function decodeTo(src: ByteSource, e: Entry, output: Sink) {
     }
   }
   let n = 0;
+  let crc = 0;
   const sink = (b: Uint8Array) => {
     n += b.length;
     if (n > e.size) throw new AthError("CONFLICT", "zip: decompressed past declared size");
+    crc = crc32(b, crc);
     output(b);
   };
   if (e.method === 0) for (const b of compressed()) sink(b);
@@ -207,6 +237,7 @@ async function decodeTo(src: ByteSource, e: Entry, output: Sink) {
         },
       }),
     );
+  if (crc !== e.crc) throw new AthError("CONFLICT", "zip: member CRC mismatch");
   if (n !== e.size) throw new AthError("CONFLICT", `zip: ${e.path} decompressed to ${n} bytes, expected ${e.size}`);
 }
 
@@ -218,15 +249,20 @@ export async function zipMemberTo(src: ByteSource, path: string, output: Sink): 
   return true;
 }
 
-async function memberHash(src: ByteSource, e: Entry): Promise<string> {
-  if (Math.max(e.size, e.compressed) <= CHUNK) return blake3Hex(memberData(src, e));
+async function memberHash(src: ByteSource, e: Entry, prefix?: Uint8Array): Promise<string> {
+  if (e.method !== 93 && Math.max(e.size, e.compressed) <= Math.min(oneBuffer.most, CHUNK)) return blake3Hex(memberData(src, e));
   const h = await blake3Stream();
-  await decodeTo(src, e, (c) => h.update(c));
+  let pos = 0;
+  await decodeTo(src, e, (c) => {
+    if (prefix && pos < prefix.length) prefix.set(c.subarray(0, prefix.length - pos), pos);
+    pos += c.length;
+    h.update(c);
+  });
   return h.digest();
 }
 
 /** An entry's first `n` bytes, decoding only as much as they take: a stored entry read in place, a deflated one
- * inflated from a prefix of its stream; a zstd entry one buffer does not hold gives nothing. */
+ * inflated from a prefix of its stream. A zstd entry keeps its first bytes as it is hashed. */
 function memberHead(src: ByteSource, e: Entry, n: number): Uint8Array {
   const want = Math.min(n, e.size);
   if (e.method === 0) return src.read(dataStart(src, e), want);
@@ -234,7 +270,7 @@ function memberHead(src: ByteSource, e: Entry, n: number): Uint8Array {
     const raw = src.read(dataStart(src, e), Math.min(e.compressed, want + 1024));
     return new Uint8Array(inflateRawSync(raw, { finishFlush: constants.Z_SYNC_FLUSH })).subarray(0, want);
   }
-  return e.size <= oneBuffer.most ? memberData(src, e).subarray(0, want) : new Uint8Array(0);
+  return new Uint8Array(0);
 }
 
 export async function zipMembers(bytes: Uint8Array): Promise<MemberBytes[]> {
@@ -254,6 +290,38 @@ export interface ZipEntry {
   size: number;
   read: () => Uint8Array;
   head: (n: number) => Uint8Array;
+  open: () => Promise<Source>;
+}
+
+/** Container metadata is parsed as text. Never materialize unrelated package members. */
+export function packageMetadata(e: ZipEntry): Uint8Array {
+  if (e.size > 16 * 1024 * 1024) throw new AthError("CONFLICT", "zip: package metadata exceeds reader limit");
+  return e.read();
+}
+
+async function openEntry(src: ByteSource, e: Entry, hash: string): Promise<Source> {
+  if (e.method === 0) {
+    const start = dataStart(src, e);
+    if (e.size !== e.compressed) throw new AthError("CONFLICT", "zip: stored size mismatch");
+    let closed = false;
+    return {
+      size: e.size,
+      read(offset, n) {
+        if (closed || ![offset, n].every(Number.isSafeInteger) || offset < 0 || n < 0 || offset > e.size - n)
+          throw new AthError("CONFLICT", "zip: read outside member");
+        return src.read(start + offset, n);
+      },
+      close() {
+        closed = true;
+      },
+    };
+  }
+  const s = await spoolVerified(hash, async (sink) => {
+    await decodeTo(src, e, sink);
+    return true;
+  });
+  if (!s) throw new AthError("CONFLICT", "zip: missing member");
+  return s;
 }
 
 /** Every file entry with its hash and size, hashed as it is decoded and decoded again only when read. */
@@ -261,12 +329,15 @@ export async function zipEntriesOf(src: ByteSource): Promise<ZipEntry[]> {
   const out: ZipEntry[] = [];
   for (const e of entriesOf(src)) {
     if (e.path.endsWith("/")) continue;
+    const prefix = e.method === 93 ? new Uint8Array(Math.min(e.size, 4096)) : undefined;
+    const blake3 = await memberHash(src, e, prefix);
     out.push({
       path: e.path,
-      blake3: await memberHash(src, e),
+      blake3,
+      open: () => openEntry(src, e, blake3),
       size: e.size,
       read: () => memberData(src, e),
-      head: (n) => memberHead(src, e, n),
+      head: (n) => (prefix ? prefix.subarray(0, n) : memberHead(src, e, n)),
     });
   }
   return out;

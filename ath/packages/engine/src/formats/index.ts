@@ -6,7 +6,9 @@ import type { ByteSource } from "@ath/kit/fs.ts";
 import { fileSource, oneBuffer } from "@ath/kit/fs.ts";
 import { csvIntrinsics } from "./csv/intrinsics.ts";
 import "./csv/parse.ts";
-import { epubIntrinsics } from "./epub/intrinsics.ts";
+import { AthError } from "@ath/kit/errors.ts";
+import type { Source } from "@ath/kit/source.ts";
+import { epubFromSource, epubIntrinsics } from "./epub/intrinsics.ts";
 import {
   type Constituent,
   constituentEntry,
@@ -26,7 +28,8 @@ import { mboxOf } from "./mail/window.ts";
 import "./mail/text.ts";
 import { mediaFromSource, mediaIntrinsics } from "./media/media.ts";
 import { pdfIntrinsics } from "./pdf/intrinsics.ts";
-import { sniffMime } from "./sniff.ts";
+import { sniffMime, zipKindFrom } from "./sniff.ts";
+import { zipNames } from "./zip/roster.ts";
 import "./json/json.ts";
 import "./markdown/markdown.ts";
 import "./media/hints.ts";
@@ -35,7 +38,7 @@ import "./pdf/words.ts";
 import "./text/text.ts";
 import "./vcard/vcard.ts";
 import "./yaml/yaml.ts";
-import { ooxmlIntrinsics, zipIntrinsics, zipIntrinsicsOf } from "./zip/intrinsics.ts";
+import { ooxmlFromSource, ooxmlIntrinsics, zipIntrinsics, zipIntrinsicsOf } from "./zip/intrinsics.ts";
 
 export { type Hint, hintAt, type Op, opNamed, opNames, opProblem, Parses, parseOpRef, surfaceAt, type Unit } from "./ops.ts";
 
@@ -91,7 +94,7 @@ const FORMATS: Format[] = [
     physical: [],
     ops: ["html.text@1", "html.attr@1"],
     container: "assets",
-    version: 2,
+    version: 3,
     intrinsics: htmlIntrinsics,
   },
   {
@@ -125,8 +128,9 @@ const FORMATS: Format[] = [
     physical: [],
     ops: ["epub.text@1"],
     container: "both",
-    version: 2,
+    version: 3,
     intrinsics: epubIntrinsics,
+    fromSource: epubFromSource,
   },
   {
     name: "ooxml",
@@ -136,8 +140,9 @@ const FORMATS: Format[] = [
     physical: [],
     ops: ["ooxml.text@1"],
     container: "both",
-    version: 2,
+    version: 3,
     intrinsics: ooxmlIntrinsics,
+    fromSource: ooxmlFromSource,
   },
   {
     name: "rfc822",
@@ -147,7 +152,7 @@ const FORMATS: Format[] = [
     physical: [],
     ops: ["eml.text@1"],
     container: "both",
-    version: 2,
+    version: 3,
     intrinsics: messageIntrinsics,
   },
   {
@@ -224,7 +229,7 @@ const FORMATS: Format[] = [
     physical: [],
     ops: [],
     container: "assets",
-    version: 2,
+    version: 3,
     intrinsics: mboxIntrinsics,
     fromSource: mboxOf,
   },
@@ -236,7 +241,7 @@ const FORMATS: Format[] = [
     physical: [],
     ops: [],
     container: "assets",
-    version: 2,
+    version: 3,
     intrinsics: zipIntrinsics,
     fromSource: zipIntrinsicsOf,
   },
@@ -273,41 +278,93 @@ export async function intrinsicsOfSource(source: ByteSource, mime: string): Prom
   return result ? project(format, mime, size, result) : null;
 }
 
-/** Whether a format's constituents include assets, whose own constituents a container lists in turn. */
-const holdsAssets = (f: Format) => f.container === "assets" || f.container === "both";
-/** How much of an asset is read to tell whether it is a container before it is read whole. */
 const PEEK = 64 * 1024;
-/** Deeper than any archive a person makes; past it a nesting is a construction meant to recurse. */
 const MOST_DEPTH = 32;
+const MOST_ENTRIES = 1_000_000;
+const MOST_DECODED = 2 ** 40;
 
-/** Every asset that is itself a container gets its own constituents, read from its bytes, to any depth (§7.2.2,
- * §10.2.1). An asset one buffer does not hold, one that recurs among those holding it, and one its format's reader
- * cannot read — a truncated archive among a mailbox's attachments, a page too large to decode — is listed without
- * them: what is wrong with an asset is for its own record to say once it is ingested alone, not its container's. */
-async function nest(cs: Constituent[], above: ReadonlySet<string>): Promise<void> {
-  if (above.size >= MOST_DEPTH) return;
+interface Expanded {
+  parts: J[];
+  count: number;
+}
+interface Walk {
+  seen: Map<string, Expanded>;
+  decoded: number;
+  entries: number;
+}
+
+function spend(walk: Walk, count: number, bytes = 0) {
+  walk.entries += count;
+  walk.decoded += bytes;
+  if (walk.entries > MOST_ENTRIES || walk.decoded > MOST_DECODED)
+    throw new AthError("CONFLICT", "container: nested expansion exceeds reader limit");
+}
+
+/** An asset can contain parts alone, including the tracks of an embedded recording. Never open members
+ * by pathname. A nested source remains available until its children have been read, then is closed. */
+async function nest(cs: Constituent[], above: ReadonlySet<string>, walk: Walk): Promise<void> {
+  spend(walk, cs.length);
   for (const c of cs) {
-    if (c.kind !== "asset" || above.has(c.blake3) || (c.size ?? 0) > oneBuffer.most) continue;
-    let own: Constituent[];
+    if (c.kind !== "asset" || above.has(c.blake3)) continue;
+    let source: Source | undefined;
     try {
-      const peek = c.head ? c.head(PEEK) : c.read().subarray(0, PEEK);
-      if (!holdsAssets(formatOf(sniffMime(peek, c.name)))) continue;
-      const bytes = c.read();
-      const mime = sniffMime(bytes, c.name);
-      const inner = formatOf(mime);
-      if (!holdsAssets(inner)) continue;
-      own = (await inner.intrinsics(bytes, mime)).constituents ?? [];
-    } catch {
-      continue;
+      let mime: string;
+      let peek: Uint8Array;
+      try {
+        peek = c.head ? c.head(PEEK) : c.read().subarray(0, PEEK);
+        mime = sniffMime(peek, c.name);
+      } catch {
+        continue;
+      }
+      const f = formatOf(mime);
+      if (!f.container) continue;
+      if (above.size >= MOST_DEPTH) throw new AthError("CONFLICT", "container: nesting depth exceeds reader limit");
+      const key = `${c.blake3}/${mime}`;
+      const cached = walk.seen.get(key);
+      if (cached) {
+        spend(walk, cached.count);
+        if (cached.parts.length) c.constituents = cached.parts;
+        continue;
+      }
+      spend(walk, 0, c.size ?? 0);
+      let own: Constituent[];
+      try {
+        let projection: IntrinsicsResult | null = null;
+        if (c.open && f.fromSource && (c.size ?? 0) > Math.min(oneBuffer.most, 8 * 1024 * 1024)) {
+          source = await c.open();
+          if (mime === "application/zip") mime = zipKindFrom(zipNames(source), peek);
+          projection = (await formatOf(mime).fromSource?.(source, mime)) ?? null;
+        }
+        if (!projection) {
+          if ((c.size ?? 0) > oneBuffer.most) continue;
+          const bytes = c.read();
+          mime = sniffMime(bytes, c.name);
+          const inner = formatOf(mime);
+          if (!inner.container) continue;
+          projection = await inner.intrinsics(bytes, mime);
+        }
+        own = projection.constituents ?? [];
+      } catch (error) {
+        // A malformed attachment is still an asset (§10.2.1). A budget or scratch failure must not
+        // turn a previously complete projection into a silently truncated one.
+        if (error instanceof AthError && /reader limit|scratch space|source changed|truncated during read/.test(error.message)) throw error;
+        if (error instanceof Error && "code" in error && ["ENOSPC", "EIO", "EACCES", "EMFILE"].includes(String(error.code))) throw error;
+        continue;
+      }
+      const before = walk.entries;
+      await nest(own, new Set([...above, c.blake3]), walk);
+      const parts = own.map(constituentEntry);
+      walk.seen.set(key, { parts, count: walk.entries - before });
+      if (parts.length) c.constituents = parts;
+    } finally {
+      source?.close();
     }
-    await nest(own, new Set([...above, c.blake3]));
-    if (own.length) c.constituents = own.map(constituentEntry);
   }
 }
 
 async function project(format: Format, mime: string, size: number, r: IntrinsicsResult, self?: string): Promise<Projection> {
   const constituents = r.constituents ?? [];
-  await nest(constituents, new Set(self ? [self] : []));
+  await nest(constituents, new Set(self ? [self] : []), { seen: new Map(), decoded: 0, entries: 0 });
   const value: J = { op: intrinsicsOp(format), mime, bytes: size };
   if (r.encoding) value.encoding = r.encoding;
   Object.assign(value, r.facts);

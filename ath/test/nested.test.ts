@@ -3,9 +3,11 @@
 // constituent at every depth, so `record` places it, `resolve` reads it through the chain of containers, and its
 // prefix resolves; an asset too large for one buffer, or one its reader cannot read, is listed without its own
 // constituents; sweep rewrites each stale record on its own and names one it cannot project.
+
 import { describe, expect, test } from "bun:test";
 import { readFileSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
+import { crc32 } from "node:zlib";
 import { intrinsicsOf } from "@ath/engine/formats/index.ts";
 import { emitRecord, loadRecord } from "@ath/engine/record/document.ts";
 import { oneBuffer } from "@ath/kit/fs.ts";
@@ -37,10 +39,7 @@ function zip(entries: [string, Uint8Array][]): Uint8Array {
       0,
       0,
       0,
-      0,
-      0,
-      0,
-      0,
+      ...le(crc32(data), 4),
       ...sizes,
       ...le(name.length, 2),
       0,
@@ -48,7 +47,7 @@ function zip(entries: [string, Uint8Array][]): Uint8Array {
       ...name,
     );
     for (const b of data) out.push(b);
-    central.push(...le(0x02014b50, 4), ...le(20, 2), ...le(20, 2), ...le(0x800, 2), 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, ...sizes);
+    central.push(...le(0x02014b50, 4), ...le(20, 2), ...le(20, 2), ...le(0x800, 2), 0, 0, 0, 0, 0, 0, ...le(crc32(data), 4), ...sizes);
     central.push(...le(name.length, 2), 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, ...le(offset, 4), ...name);
   }
   const at = out.length;
@@ -83,13 +82,13 @@ describe("nested assets", () => {
         { path: "archive/deep.zip", blake3: deepH, constituents: [{ path: "tides/week-2.txt", blake3: leafH, kind: "asset" }] },
       ],
     });
-    // an asset container one buffer does not hold is listed, but not opened
+    // the stored nested archive remains addressable through its byte source past the buffer ceiling
     const most = oneBuffer.most;
     oneBuffer.most = inner.length - 1;
     try {
       const shallow = (await intrinsicsOf(outer, "application/zip")).value as { constituents: Record<string, unknown>[] };
       expect(shallow.constituents[1]).toMatchObject({ path: "exports/inner.zip", blake3: innerH });
-      expect(shallow.constituents[1]).not.toHaveProperty("constituents");
+      expect(shallow.constituents[1]).toEqual(v.constituents[1]);
     } finally {
       oneBuffer.most = most;
     }
@@ -146,7 +145,7 @@ describe("nested assets", () => {
     const [outerH, notesH] = await Promise.all([blake3Hex(outer), blake3Hex(new TextEncoder().encode("not an archive at all\n"))]);
     const at = (h: string) => join(root, "corpus/records", h.slice(0, 2), `${h}.yaml`);
     const good = readFileSync(at(outerH), "utf8");
-    writeFileSync(at(outerH), good.replace("zip.intrinsics@2", "zip.intrinsics@1"));
+    writeFileSync(at(outerH), good.replace("zip.intrinsics@3", "zip.intrinsics@1"));
     // a record that says a zip, of bytes that are none: its reader fails, sorted before the good one or after
     const doc = loadRecord(readFileSync(at(notesH), "utf8"));
     writeFileSync(at(notesH), emitRecord({ ...doc, intrinsics: { op: "zip.intrinsics@1", mime: "application/zip", bytes: 22 } }));
@@ -159,4 +158,58 @@ describe("nested assets", () => {
     expect(r.stderr).toContain(notesH);
     expect(readFileSync(at(outerH), "utf8")).toBe(good);
   });
+});
+
+test("two archives preserve both tracks of a movie, and a track reopens from the remaining parent", async () => {
+  const movie = new Uint8Array(readFileSync(join(import.meta.dir, "../../testdata/synthetic/countdown.mp4")));
+  const h = await blake3Hex(movie);
+  const expected = await intrinsicsOf(movie, "video/mp4");
+  const audio = expected.constituents.find((x) => x.intrinsics?.type === "audio")!;
+  const a = zip([
+    ["first clip.mp4", movie],
+    ["again.mp4", movie],
+  ]);
+  const b = zip([["archive/repeated.mp4", movie]]);
+  const max = oneBuffer.most;
+  oneBuffer.most = movie.length - 1;
+  try {
+    const indexed = await intrinsicsOf(a, "application/zip");
+    for (const c of indexed.constituents) {
+      expect(c.blake3).toBe(h);
+      expect(expected.value.constituents).toEqual(c.constituents);
+    }
+  } finally {
+    oneBuffer.most = max;
+  }
+  const home = scratch();
+  const root = join(home, "library");
+  const local = {
+    ...env,
+    HOME: home,
+    XDG_DATA_HOME: join(home, "data"),
+    XDG_CONFIG_HOME: join(home, "config"),
+    XDG_STATE_HOME: join(home, "state"),
+    XDG_CACHE_HOME: join(home, "cache"),
+  };
+  expect((await ath(["instance", "init", root], { env: local })).code).toBe(0);
+  const run = (...cmd: string[]) => ath(["--json", ...cmd], { env: local, cwd: root });
+  for (const [name, data] of [
+    ["a.zip", a],
+    ["b.zip", b],
+    ["movie.mp4", movie],
+  ] as const) {
+    writeFileSync(join(home, name), data);
+    const r = await run("ingest", join(home, name));
+    expect(r.code, r.stdout).toBe(0);
+  }
+  const fs = await import("node:fs");
+  for (const hash of [h, await blake3Hex(a)]) fs.unlinkSync(join(home, "data/athenaeum/artifacts", hash.slice(0, 2), hash));
+  const target = join(home, "track.raw");
+  const r = await run("resolve", audio.blake3, "--trace", "--out", target);
+  expect(r.code, r.stdout).toBe(0);
+  expect(await blake3Hex(readFileSync(target))).toBe(audio.blake3);
+  expect(r.stdout).toContain(await blake3Hex(b));
+  const view = await run("resolve", `ath://${h}?path=${audio.path}&t=0,0.3`, "--trace");
+  expect(view.code, view.stdout).toBe(0);
+  expect(view.stdout).toContain(h);
 });

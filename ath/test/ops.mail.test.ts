@@ -54,7 +54,7 @@ describe("rfc822 parse", () => {
     expect(spanText(m, body, body.bodyStart, body.bodyEnd).startsWith("This is the reply-text body")).toBe(true);
     const a = await intrinsicsOf(bytes, "message/rfc822");
     expect(a.value).toMatchObject({
-      op: "rfc822.intrinsics@2",
+      op: "rfc822.intrinsics@3",
       message_id: "<synthetic-message-0001@athenaeum.example>",
       subject: "Synthetic exemplar message",
       date_iso: "2025-01-01T00:00:00Z",

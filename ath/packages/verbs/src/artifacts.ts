@@ -134,6 +134,16 @@ export function resolver(
       );
       if (format.name === "mbox") return mboxMemberTo(source, path, sink);
       if (["zip", "epub", "ooxml"].includes(format.name)) return zipMemberTo(source, path, sink);
+      if (format.name === "media" && format.fromSource) {
+        const tracks = await format.fromSource(source, typeof mime === "string" ? mime : "video/mp4");
+        if (tracks) {
+          const track = tracks.constituents?.find((x) => x.path === path);
+          if (!track) return false;
+          if (track.stream) track.stream(sink);
+          else sink(track.read());
+          return true;
+        }
+      }
       const b = await deps.extract(readAll(source), hash, path);
       if (!b) return false;
       sink(b);

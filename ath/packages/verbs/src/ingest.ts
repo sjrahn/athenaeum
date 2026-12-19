@@ -99,11 +99,17 @@ export const ingestCommand = defineCommand({
       const results: z.input<typeof result>[] = [];
       for (const f of [...new Set(a.files.map((x) => resolve(ctx.cwd, x)))]) {
         if (!existsSync(f) || !statSync(f).isFile()) throw new AthError("NOT_FOUND", `no file ${relative(ctx.cwd, f) || f}`);
-        // an artifact is read whole only where one buffer holds it; a larger one is streamed, never held in memory
+        // Read by offset for large packages, recordings and mailboxes well before the runtime's buffer limit.
         const size = statSync(f).size;
-        const bytes = size <= oneBuffer.most ? new Uint8Array(readFileSync(f)) : null;
-        const hash = bytes ? await blake3Hex(bytes) : (await blake3File(f)).blake3;
         const name = basename(f);
+        const head = size > Math.min(32 * 1024 * 1024, oneBuffer.most) ? readHead(f, SNIFF_HEAD) : undefined;
+        const sniffedHead = head ? sniffMime(head, name) : undefined;
+        const byOffset =
+          sniffedHead &&
+          (["application/zip", "application/epub+zip", "application/mbox"].includes(sniffedHead) ||
+            (formatOf(sniffedHead).name === "media" && head && new TextDecoder().decode(head.subarray(4, 8)) === "ftyp"));
+        const bytes = !byOffset && size <= oneBuffer.most ? new Uint8Array(readFileSync(f)) : null;
+        const hash = bytes ? await blake3Hex(bytes) : (await blake3File(f)).blake3;
         const shown = relative(ctx.cwd, f) || f;
         const delivered: { path: string; bytes: Uint8Array; name?: string }[] = besideTestimony(f).map((p) => ({
           path: p,
@@ -145,12 +151,9 @@ export const ingestCommand = defineCommand({
         const held = recordView(inst, hash);
         let projection: Projection | null = null;
         if (!held) {
-          // a streamed artifact is sniffed from its head, and held only where its format defines nothing more from
-          // its bytes: a format's reader takes them whole
-          const head = bytes ?? readHead(f, SNIFF_HEAD);
-          let sniffed = sniffMime(head, name);
+          let sniffed = bytes ? sniffMime(bytes, name) : sniffedHead!;
           // a zip's kind is in its central directory, at its end: read there, not from the head
-          if (!bytes && sniffed === "application/zip") sniffed = zipKindFrom(zipNames(fileSource(f, size)), head);
+          if (!bytes && sniffed === "application/zip") sniffed = zipKindFrom(zipNames(fileSource(f, size)), head!);
           projection = bytes ? await intrinsicsOf(bytes, sniffed) : await intrinsicsOfFile(f, size, sniffed);
           if (!projection) {
             results.push({

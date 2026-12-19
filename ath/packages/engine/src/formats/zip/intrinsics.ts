@@ -6,7 +6,7 @@
 import { type ByteSource, bytesSource } from "@ath/kit/fs.ts";
 import { DomUtils, parseDocument } from "htmlparser2";
 import type { Constituent, IntrinsicsResult } from "../format.ts";
-import { zipEntries, zipEntriesOf } from "./roster.ts";
+import { packageMetadata, zipEntriesOf } from "./roster.ts";
 
 export const zipIntrinsics = (bytes: Uint8Array): Promise<IntrinsicsResult> => zipIntrinsicsOf(bytesSource(bytes));
 
@@ -20,6 +20,7 @@ export async function zipIntrinsicsOf(src: ByteSource): Promise<IntrinsicsResult
       blake3: e.blake3,
       kind: "asset",
       read: e.read,
+      open: e.open,
       head: e.head,
       size: e.size,
       name: e.path.split("/").pop(),
@@ -40,9 +41,13 @@ function contentTypes(xml: string): (path: string) => string | undefined {
 }
 
 export async function ooxmlIntrinsics(bytes: Uint8Array): Promise<IntrinsicsResult> {
-  const entries = await zipEntries(bytes);
+  return ooxmlFromSource(bytesSource(bytes));
+}
+
+export async function ooxmlFromSource(source: ByteSource): Promise<IntrinsicsResult> {
+  const entries = await zipEntriesOf(source);
   const ct = entries.find((e) => e.path === "[Content_Types].xml");
-  const typeOf = ct ? contentTypes(new TextDecoder().decode(ct.read())) : () => undefined;
+  const typeOf = ct ? contentTypes(new TextDecoder().decode(packageMetadata(ct))) : () => undefined;
   const constituents: Constituent[] = entries.map((e) => {
     const asset = /(^|\/)(media|embeddings)\//.test(e.path);
     const c: Constituent = {
@@ -50,13 +55,14 @@ export async function ooxmlIntrinsics(bytes: Uint8Array): Promise<IntrinsicsResu
       blake3: e.blake3,
       kind: asset ? "asset" : "part",
       read: e.read,
+      open: e.open,
       head: e.head,
       size: e.size,
       name: e.path.split("/").pop(),
     };
     if (!asset) {
       const mime = typeOf(e.path);
-      c.intrinsics = { ...(mime ? { mime } : {}), bytes: e.read().length };
+      c.intrinsics = { ...(mime ? { mime } : {}), bytes: e.size };
     }
     return c;
   });
