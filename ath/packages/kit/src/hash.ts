@@ -14,11 +14,11 @@ export async function blake3Hex(bytes: Uint8Array | string): Promise<string> {
   return h.digest("hex");
 }
 
-/** An incremental BLAKE3, for hashing a stream as it is read or written (§18.1 guarantee 2). */
-export async function blake3Stream(): Promise<{ update(chunk: Uint8Array): void; digest(): string }> {
+/** An incremental BLAKE3, owned by its reader. Reset it only between sequential, independent members of the same scan. */
+export async function blake3Stream(): Promise<{ reset(): void; update(chunk: Uint8Array): void; digest(): string }> {
   const h = await createBLAKE3();
   h.init();
-  return { update: (c) => void h.update(c), digest: () => h.digest("hex") };
+  return { reset: () => void h.init(), update: (c) => void h.update(c), digest: () => h.digest("hex") };
 }
 
 /** Streaming hash of a file; the identity of an artifact. */

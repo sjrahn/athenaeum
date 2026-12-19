@@ -49,3 +49,23 @@ test("oversize mailbox and message resolve by ordinal using bounded windows", as
     oneBuffer.most = old;
   }
 });
+
+test("independent concurrent mailbox scans retain each member's digest, including repeats", async () => {
+  const inputs = Array.from({ length: 5 }, (_, job) =>
+    Buffer.from(
+      Array.from(
+        { length: 64 },
+        (_, i) =>
+          `From sender\nMessage-ID: <${job}-${i % 15}@example.invalid>\n\n${"word ".repeat((1 + (i % 15)) * 50)}${job}\n>From quoted\n\n`,
+      ).join(""),
+    ),
+  );
+  const windows = await Promise.all(inputs.map(async (b) => (await mboxOf(bytesSource(b))).constituents!.map((x) => x.blake3)));
+  for (const [i, b] of inputs.entries()) {
+    const expected = (await mboxMembers(b)).map((x) => x.blake3);
+    expect(expected).toHaveLength(64);
+    expect(windows[i]).toEqual(expected);
+    expect(windows[i]![0]).toBe(windows[i]![15]);
+  }
+  expect(new Set(windows.map((w) => w[0])).size).toBe(inputs.length);
+});

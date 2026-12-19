@@ -249,9 +249,9 @@ export async function zipMemberTo(src: ByteSource, path: string, output: Sink): 
   return true;
 }
 
-async function memberHash(src: ByteSource, e: Entry, prefix?: Uint8Array): Promise<string> {
+async function memberHash(src: ByteSource, e: Entry, h: Awaited<ReturnType<typeof blake3Stream>>, prefix?: Uint8Array): Promise<string> {
   if (e.method !== 93 && Math.max(e.size, e.compressed) <= Math.min(oneBuffer.most, CHUNK)) return blake3Hex(memberData(src, e));
-  const h = await blake3Stream();
+  h.reset();
   let pos = 0;
   await decodeTo(src, e, (c) => {
     if (prefix && pos < prefix.length) prefix.set(c.subarray(0, prefix.length - pos), pos);
@@ -327,10 +327,11 @@ async function openEntry(src: ByteSource, e: Entry, hash: string): Promise<Sourc
 /** Every file entry with its hash and size, hashed as it is decoded and decoded again only when read. */
 export async function zipEntriesOf(src: ByteSource): Promise<ZipEntry[]> {
   const out: ZipEntry[] = [];
+  const h = await blake3Stream();
   for (const e of entriesOf(src)) {
     if (e.path.endsWith("/")) continue;
     const prefix = e.method === 93 ? new Uint8Array(Math.min(e.size, 4096)) : undefined;
-    const blake3 = await memberHash(src, e, prefix);
+    const blake3 = await memberHash(src, e, h, prefix);
     out.push({
       path: e.path,
       blake3,

@@ -124,8 +124,9 @@ export async function mboxOf(src: ByteSource): Promise<IntrinsicsResult> {
   const mail = new Mailbox(src);
   const constituents: Constituent[] = [];
   const buf = new Uint8Array(65536);
+  const h = await blake3Stream();
   for (const span of mail.members()) {
-    const h = await blake3Stream();
+    h.reset();
     let size = 0;
     mail.write(span, (b) => {
       if (size < buf.length) buf.set(b.subarray(0, buf.length - size), size);

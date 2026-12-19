@@ -125,8 +125,11 @@ export function htmlAssetTo(src: ByteSource, path: string, sink: Sink): boolean 
 
 export async function inlineAssets(src: ByteSource, base64Body?: (start: number, end: number) => void): Promise<Constituent[]> {
   const entries: Constituent[] = [];
+  let streamHash: Awaited<ReturnType<typeof blake3Stream>> | undefined;
   for (const u of uris(src)) {
-    const h = await blake3Stream();
+    streamHash ??= await blake3Stream();
+    const h = streamHash;
+    h.reset();
     let size = 0;
     const head = new Uint8Array(Math.min(65536, u.end - u.body));
     const stream = (sink: Sink) => decode(src, u, sink);
