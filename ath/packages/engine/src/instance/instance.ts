@@ -165,11 +165,22 @@ export interface ContainerRef {
   container: string;
   path: string;
   kind: "asset" | "part";
+  /** Names and types supplied at this particular occurrence. They need not agree across containers. */
+  mime?: string;
+  filename?: string;
   /** An asset that is itself a container: its own constituents, as its container lists them (§10.2.1). */
   constituents?: J[];
 }
 
-type Listed = { path: string; blake3: string; kind: "asset" | "part"; constituents?: Listed[] };
+type Listed = {
+  path: string;
+  blake3: string;
+  kind: "asset" | "part";
+  mime?: unknown;
+  filename?: unknown;
+  intrinsics?: { mime?: unknown };
+  constituents?: Listed[];
+};
 
 // A fresh instance is opened per invocation. Share one derived map between its readers.
 const containerMaps = new WeakMap<Instance, Map<string, ContainerRef[]>>();
@@ -197,9 +208,16 @@ export function containersIndex(i: Instance): Map<string, ContainerRef[]> {
         seen = keys.has(k);
         keys.add(k);
       }
-      if (!seen) list.push({ container, path: c.path, kind: c.kind, ...(c.constituents ? { constituents: c.constituents as J[] } : {}) });
+      if (seen) continue;
+      const ref: ContainerRef = { container, path: c.path, kind: c.kind };
+      const mime = c.mime ?? c.intrinsics?.mime;
+      if (typeof mime === "string" && mime) ref.mime = mime;
+      const name = typeof c.filename === "string" ? c.filename.split(/[/\\]/).pop() : undefined;
+      if (name) ref.filename = name;
+      if (Array.isArray(c.constituents)) ref.constituents = c.constituents as J[];
+      list.push(ref);
       out.set(c.blake3, list);
-      if (!seen && Array.isArray(c.constituents)) walk(c.blake3, c.constituents);
+      if (Array.isArray(c.constituents)) walk(c.blake3, c.constituents);
     }
   };
   visitConstituents(

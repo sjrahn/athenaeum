@@ -56,7 +56,15 @@ const holdingRow = z.object({
   match: z.object({ field: z.string(), value: z.string(), uri: z.string() }).optional(),
 });
 
-const memberRow = z.object({ hash: z.string(), kind: z.enum(["asset", "part"]), path: z.string(), container: z.string(), uri: z.string() });
+const memberRow = z.object({
+  hash: z.string(),
+  kind: z.enum(["asset", "part"]),
+  path: z.string(),
+  container: z.string(),
+  uri: z.string(),
+  mime: z.string().optional(),
+  filename: z.string().optional(),
+});
 
 export const holdingsCommand = defineCommand({
   meta: {
@@ -142,9 +150,24 @@ export const holdingsCommand = defineCommand({
     if (needle)
       for (const [hash, cs] of containers) {
         const id = byHash(hash);
-        for (const { container, path, kind } of cs) {
-          if ((id || fold(path).includes(needle)) && include())
-            members.push({ hash, kind, path, container, uri: `ath://${container}?path=${encodePath(path)}` });
+        for (const { container, path, kind, filename, mime } of cs) {
+          if (
+            !id &&
+            !fold(path).includes(needle) &&
+            !(filename && fold(filename).includes(needle)) &&
+            !(mime && fold(mime).includes(needle))
+          )
+            continue;
+          if (include())
+            members.push({
+              hash,
+              kind,
+              path,
+              container,
+              uri: `ath://${container}?path=${encodePath(path)}`,
+              ...(filename ? { filename } : {}),
+              ...(mime ? { mime } : {}),
+            });
         }
       }
     const index = custodyIndex(ctx);
@@ -161,7 +184,10 @@ export const holdingsCommand = defineCommand({
       io.out(
         `${r.short.padEnd(10)} ${(r.stage ?? "structured").padEnd(11)} ${String(r.mime).padEnd(28)} ${r.receipts}r ${r.origins}o  ${r.instance}${r.match ? `  ${r.match.field}=${JSON.stringify(r.match.value)}  ${r.match.uri}` : ""}\n`,
       );
-    for (const m of d.members ?? []) io.out(`${m.kind}  ${JSON.stringify(m.path)}  ${m.uri}\n`);
+    for (const m of d.members ?? []) {
+      const labels = [m.path, m.filename, m.mime].filter((v) => v).map((v) => JSON.stringify(v));
+      io.out(`${m.kind}  ${labels.join("  ")}  ${m.uri}\n`);
+    }
     if (d.page) {
       io.out(
         `${d.records.length + (d.members?.length ?? 0)} of ${d.page.total} results${d.page.next === null ? "" : ` · next --offset ${d.page.next}`}\n`,

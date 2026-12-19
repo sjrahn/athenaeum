@@ -239,3 +239,44 @@ test("member names remain literal data when searching and re-opening them", asyn
   expect(reopened.data.artifact).toBe(await blake3Hex(leaf));
   expect(new Uint8Array(readFileSync(out))).toEqual(leaf);
 });
+
+test("declared MIME types and attachment names find members without descriptive paths", async () => {
+  const root = join(scratch(), "library");
+  const work = scratch();
+  const synthetic = join(import.meta.dir, "../../testdata/synthetic");
+  const movie = readFileSync(join(synthetic, "countdown.mp4"));
+  const prefix = '<!doctype html><html><head><title>Pat Example</title></head><body>Café <video src="';
+  const uri = `data:video/mp4;base64,${movie.toString("base64")}`;
+  const page = Buffer.from(`${prefix}${uri}"></video></body></html>`);
+  const span = `${Buffer.byteLength(prefix)}-${Buffer.byteLength(prefix + uri)}`;
+  const eml = readFileSync(join(synthetic, "synthetic-message.eml"));
+  const source = zip([
+    ["profile.html", page],
+    ["inbox.eml", eml],
+  ]);
+  writeFileSync(join(work, "source.zip"), source);
+  expect((await ath(["instance", "init", root], { env })).code).toBe(0);
+  expect((await ath(["--root", root, "ingest", "source.zip"], { env, cwd: work })).code).toBe(0);
+  const find = async (label: string) => {
+    const result = await ath(["--profile", "reader", "--json", "holdings", "--match", label], { env, cwd: root });
+    expect(result.code, result.stdout).toBe(0);
+    return json<{ members: { uri: string; hash: string }[]; page: { total: number } }>(result).data;
+  };
+  const video = await find("VIDEO/MP4");
+  expect(video.page.total).toBe(1);
+  expect(video.members[0]).toMatchObject({
+    mime: "video/mp4",
+    uri: `ath://${await blake3Hex(page)}?path=${span}`,
+    hash: await blake3Hex(movie),
+  });
+  const out = join(work, "movie.mp4");
+  const r = await ath(["--profile", "reader", "--json", "resolve", video.members[0]!.uri, "--out", out], { env, cwd: root });
+  expect(r.code, r.stdout).toBe(0);
+  expect(readFileSync(out)).toEqual(movie);
+  const letter = await blake3Hex(eml);
+  const picture = await find("PIXEL.PNG");
+  expect(picture.members[0]).toMatchObject({ mime: "image/png", filename: "pixel.png", uri: `ath://${letter}?path=3` });
+  expect((await find("image/png")).members).toEqual(picture.members);
+  expect((await find("image/PNG")).members).toHaveLength(1);
+  expect((await find("text/plain")).members.some((m) => m.uri === `ath://${letter}?path=1`)).toBe(true);
+});
