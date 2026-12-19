@@ -5,26 +5,30 @@
 // `reads` makes the node that scope's reading; `level` sets a heading's level. A sheet's declared header row and its
 // rows; a container's route scopes. On a structured artifact this is its structure, derived and never stored; on a
 // rendered one it is a proposal (§11.7.5). Chrome is what the shape's and the record's declared rules say (§8.4.6).
+import { byCodePoint } from "@ath/kit/canonical.ts";
+import { AthError } from "@ath/kit/errors.ts";
 import { canonicalAt, contains, encodePath, parseAddress } from "../address/address.ts";
 import { delimiterFor, parseCsv } from "../formats/csv/parse.ts";
 import { formatOf } from "../formats/index.ts";
 import type { PageWords } from "../formats/pdf/words.ts";
 import { type Selected, type SelectParse, select } from "../select/select.ts";
 import { all, refinesChain } from "../vocab/load.ts";
+import { effectiveRules } from "../vocab/rules.ts";
 import type { Vocabulary } from "../vocab/terms.ts";
 
 type J = Record<string, unknown>;
 
-export interface DScope {
+export type DScope = {
   form: string | string[];
   at: string;
   fields: J;
+  cells?: string[];
   /** The node the scope reads, where its shape names one, and the aspect (§11.7.1). */
   reads?: { at: string; aspect: string; text: string };
   /** The selected node's text: the scope's surface where it reads no other node. */
   text: string;
   scopes: DScope[];
-}
+};
 
 export interface ChromeRun {
   at: string;
@@ -59,16 +63,87 @@ function fill(v: Vocabulary, form: string, field: string, raw: string): string {
   return m ? (m[1] ?? m[0]) : raw;
 }
 
+// Compare values supplied by the format. Do not coerce source strings to dates or
+// floating point numbers. Missing order values follow values, ties keep source order.
+function compareOrder(a: string | undefined, b: string | undefined) {
+  if (a === b) return 0;
+  if (a === undefined) return 1;
+  if (b === undefined) return -1;
+  const number = /^-?\d+$/;
+  if (number.test(a) && number.test(b)) {
+    const x = BigInt(a),
+      y = BigInt(b);
+    return x < y ? -1 : x > y ? 1 : 0;
+  }
+  if (number.test(a) !== number.test(b)) return number.test(a) ? -1 : 1;
+  return byCodePoint(a, b);
+}
+
+// Patterns apply to the printed label. The source text remains unchanged and is
+// still what a citation binds. No unmarked integer is promoted to a designator.
+function designators(v: Vocabulary, s: DScope) {
+  for (const field of effectiveRules(v, s.form).fields) {
+    const { name, where, pattern } = field;
+    if (
+      field.type !== "designator" ||
+      typeof name !== "string" ||
+      typeof pattern !== "string" ||
+      typeof where !== "string" ||
+      s.fields[name] !== undefined
+    )
+      continue;
+    const label = new RegExp(pattern);
+    const body = s.reads?.text ?? s.text;
+    if (where === "leading" || where === "trailing") {
+      const text = body.trim();
+      // The field pattern may anchor both ends of the label. Only the edge
+      // facing the rest of the reading needs to become a word boundary.
+      const re =
+        where === "leading"
+          ? new RegExp(`^(?:${pattern.replace(/(?<!\\)\$$/, "")})(?=\\s|$)`)
+          : new RegExp(`(?<!\\S)(?:${pattern.replace(/^\^/, "")})$`);
+      const raw = re.exec(text)?.[0];
+      if (raw && label.test(raw)) s.fields[name] = raw;
+    } else if (where !== "margin") {
+      const candidates = new Set<string>();
+      for (const { scope } of positional(s.scopes)) {
+        if (![scope.form].flat().some((f) => refinesChain(v, "forms", f).includes(where))) continue;
+        const match = label.exec(scope.reads?.text ?? scope.text);
+        if (match?.[0]) candidates.add(match[0]);
+      }
+      if (candidates.size === 1) s.fields[name] = [...candidates][0]!;
+    }
+  }
+}
+
 /** The scopes the chain's select lines mint from a parse. */
 export function deriveSelect(v: Vocabulary, shape: string, parse: SelectParse): DScope[] {
   const lines = chainLines(v, shape, "select");
   const minted: (DScope & { _in?: string })[] = [];
+  const keys = new Map<DScope, string>();
+  const orderBy = (s: DScope, l: J, n: Selected) => {
+    if (typeof l.ord !== "string") return;
+    const k = l.ord === "path" ? n.path : l.ord === "bytes" ? n.start?.toString() : n.attr(l.ord);
+    if (k == null) return;
+    if (keys.has(s) && keys.get(s) !== k) throw new AthError("CONFLICT", `conflicting orders at ${s.at}`);
+    keys.set(s, k);
+  };
   const byAt = new Map<string, DScope & { _in?: string }>();
   for (const l of lines.filter((x) => x.field === undefined && x.reads === undefined)) {
     for (const n of select(parse, l.selector)) {
       const at = canonicalAt(n.at);
       const have = byAt.get(at);
       if (have) {
+        orderBy(have, l, n);
+        if (typeof l.in === "string") {
+          if (have._in && have._in !== l.in) throw new AthError("CONFLICT", `conflicting parents at ${at}`);
+          have._in = l.in;
+        }
+        if (typeof l.level === "number") {
+          if (have.fields.level !== undefined && have.fields.level !== l.level)
+            throw new AthError("CONFLICT", `conflicting levels at ${at}`);
+          have.fields.level = l.level;
+        }
         const forms = [have.form].flat();
         if (!forms.includes(String(l.form))) have.form = [...forms, String(l.form)].sort();
         continue;
@@ -83,21 +158,56 @@ export function deriveSelect(v: Vocabulary, shape: string, parse: SelectParse): 
       };
       if (typeof l.level === "number") s.fields.level = l.level;
       else if (n.level !== undefined && l.form) s.fields.level = n.level;
+      orderBy(s, l, n);
       byAt.set(at, s);
       minted.push(s);
     }
   }
-  const hasForm = (s: DScope, f: string) => [s.form].flat().some((x) => refinesChain(v, "forms", x).includes(f));
-  /** The smallest minted scope of `form` that encloses `at`. */
-  const nearest = (form: string, at: string, not?: DScope): DScope | null => {
-    let best: DScope | null = null;
-    for (const s of minted) {
-      if (s === not || !hasForm(s, form) || !enclosing(s.at, at)) continue;
-      const sp = spanOf(s.at);
-      const bp = best ? spanOf(best.at) : null;
-      if (!best || (sp && bp && sp[1] - sp[0] < bp[1] - bp[0])) best = s;
+  // Index enclosing byte ranges once per form. A message export can have thousands
+  // of siblings, each with several selected fields. Scan backwards only as far as
+  // some earlier interval could reach the requested node.
+  type Span = { scope: DScope; start: number; end: number; through: number };
+  const byForm = new Map<string, { spans: Span[]; other: DScope[] }>();
+  const starts = new Map<DScope, number>();
+  for (const s of minted) {
+    const range = s.at.startsWith("bytes=") ? spanOf(s.at) : null;
+    if (range) starts.set(s, range[0]);
+    for (const f of new Set([s.form].flat().flatMap((name) => refinesChain(v, "forms", name)))) {
+      const rows = byForm.get(f) ?? { spans: [] as Span[], other: [] as DScope[] };
+      if (range) rows.spans.push({ scope: s, start: range[0], end: range[1], through: 0 });
+      else rows.other.push(s);
+      byForm.set(f, rows);
     }
-    return best;
+  }
+  for (const { spans } of byForm.values()) {
+    spans.sort((a, b) => a.start - b.start || b.end - a.end);
+    let through = 0;
+    for (const row of spans) {
+      through = Math.max(through, row.end);
+      row.through = through;
+    }
+  }
+  const nearest = (form: string, at: string, not?: DScope): DScope | null => {
+    const rows = byForm.get(form);
+    if (!rows) return null;
+    const { spans, other } = rows;
+    const region = at.startsWith("bytes=") ? spanOf(at) : null;
+    let best: Span | undefined;
+    if (region) {
+      let left = 0,
+        right = spans.length;
+      while (left < right) {
+        const mid = Math.floor((left + right) / 2);
+        if (spans[mid]!.start <= region[0]) left = mid + 1;
+        else right = mid;
+      }
+      for (let i = left - 1; i >= 0 && spans[i]!.through >= region[1]; i--) {
+        const r = spans[i]!;
+        if (r.scope === not || r.end < region[1]) continue;
+        if (!best || r.end - r.start < best.end - best.start) best = r;
+      }
+    }
+    return best?.scope ?? other.find((s) => s !== not && enclosing(s.at, at)) ?? null;
   };
   // fields and readings
   for (const l of lines.filter((x) => x.field !== undefined || x.reads !== undefined))
@@ -107,7 +217,7 @@ export function deriveSelect(v: Vocabulary, shape: string, parse: SelectParse): 
       if (l.field !== undefined) {
         const raw = typeof l.attr === "string" ? n.attr(l.attr) : n.text;
         if (raw !== null && s.fields[String(l.field)] === undefined)
-          s.fields[String(l.field)] = fill(v, [s.form].flat()[0]!, String(l.field), raw);
+          s.fields[String(l.field)] = fill(v, String(l.form), String(l.field), raw);
       } else if (!s.reads) s.reads = { at: canonicalAt(n.at), aspect: String(l.reads), text: n.text };
     }
   // the tree: a scope with `in` hangs from the nearest enclosing scope of that form
@@ -118,8 +228,11 @@ export function deriveSelect(v: Vocabulary, shape: string, parse: SelectParse): 
     (parent ? parent.scopes : top).push(s);
   }
   const order = (xs: DScope[]) => {
-    xs.sort((a, b) => (spanOf(a.at)?.[0] ?? 0) - (spanOf(b.at)?.[0] ?? 0));
-    for (const x of xs) order(x.scopes);
+    xs.sort((a, b) => compareOrder(keys.get(a), keys.get(b)) || (starts.get(a) ?? 0) - (starts.get(b) ?? 0));
+    for (const x of xs) {
+      order(x.scopes);
+      designators(v, x);
+    }
   };
   order(top);
   return top;
@@ -142,8 +255,8 @@ export function deriveSheet(
     const cells = r.cells.map((c) => c.value);
     if (header && i === header.header) {
       for (const [k, c] of cells.entries()) names.set(k, c);
-      scopes.push({ form: String(header.form), at: `row=${i}`, fields: {}, text: cells.join("\t"), scopes: [] });
-    } else if (rows) scopes.push({ form: String(rows.rows), at: `row=${i}`, fields: {}, text: cells.join("\t"), scopes: [] });
+      scopes.unshift({ form: String(header.form), at: `row=${i}`, fields: {}, cells, text: cells.join("\t"), scopes: [] });
+    } else if (rows) scopes.push({ form: String(rows.rows), at: `row=${i}`, fields: {}, cells, text: cells.join("\t"), scopes: [] });
   }
   return { scopes, names };
 }
@@ -212,7 +325,7 @@ export function chromeOf(rules: readonly J[], parse: SelectParse | null, pages: 
       }
     }
   }
-  return out;
+  return [...new Map(out.map((r) => [r.at, r])).values()];
 }
 
 /** Every scope, depth first, with its positional address (§7.6.1): its positions from the root, 1-based. */

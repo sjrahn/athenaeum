@@ -140,6 +140,11 @@ export function vocabularyCheck(lv: LoadedVocabulary, own: string, entities: Ite
             else {
               for (const k of Object.keys(val)) if (!SELECT_KEYS.has(k)) bad(`\`${k}\` is not a key of select`);
               if (!v.forms.has(val.form as string)) bad(`'${val.form}' is not a form`);
+              if (val.ord !== undefined && (typeof val.ord !== "string" || !val.ord.trim()))
+                bad("ord names a source attribute or format order");
+              if (val.field !== undefined && val.reads !== undefined) bad("a select fills either a field or a reading");
+              if (val.level !== undefined && (!Number.isSafeInteger(val.level) || Number(val.level) < 0))
+                bad("level is a non-negative integer");
               if (val.in !== undefined && !v.forms.has(val.in as string)) bad(`in: '${val.in}' is not a form`);
               if (val.reads !== undefined && !READS.has(val.reads as string)) bad("reads is text, cells or tex");
               for (const m of all(lines, "matches") as J[]) {

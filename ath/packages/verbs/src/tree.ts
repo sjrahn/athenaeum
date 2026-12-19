@@ -31,7 +31,7 @@ const flat = (s: DScope): TreeScope => ({
   ...s.fields,
   form: s.form,
   at: s.at,
-  ...(s.reads ? { reads: s.reads } : { text: s.text }),
+  ...(s.cells ? { cells: s.cells } : s.reads ? { reads: s.reads } : { text: s.text }),
   scopes: s.scopes.map(flat),
 });
 
