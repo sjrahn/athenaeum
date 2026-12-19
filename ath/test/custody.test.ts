@@ -383,12 +383,35 @@ describe("custody", () => {
     index.close();
   });
 
+  test("a remounted store with another identity must not be inventoried, modified or counted as available", async () => {
+    const root = scratch(),
+      site = decl("nas", ["hdd"]),
+      marker = join(root, "store.yaml");
+    writeFileSync(marker, `id: ${site.id}\nrole: managed\n`);
+    const driver = localDriver(site, root);
+    expect(await driver.available!()).toBe(true);
+    const h = "a".repeat(64),
+      dir = join(root, "artifacts", "aa");
+    mkdirSync(dir, { recursive: true });
+    writeFileSync(join(dir, h), "preserve");
+    for (const data of ["id: different\nrole: managed\n", `id: ${site.id}\nrole: observed\n`, "abc: ["]) {
+      writeFileSync(marker, data);
+      expect(await driver.available!()).toBe(false);
+      expect(driver.pathOf!("artifacts", h)).toBeNull();
+      await expect(driver.inventory()).rejects.toThrow("identity");
+      await expect(driver.put("artifacts", h, new Uint8Array())).rejects.toThrow("identity");
+      await expect(driver.remove("artifacts", h)).rejects.toThrow("identity");
+      expect(readFileSync(join(dir, h), "utf8")).toBe("preserve");
+    }
+  });
+
   test("a copy is verified where it lies, hashed as it is read: a corrupt local copy fails, a missing one is none", async () => {
     const a = await host();
     const ing = await a.ok(["ingest", a.file("v.txt", "hashed as it is read\n")]);
     const hash = ing.results[0].hash as string;
     const dir = join(a.h, "data", "athenaeum");
-    const d = localDriver(decl("local", ["local"]), dir);
+    const id = (Bun.YAML.parse(readFileSync(join(dir, "store.yaml"), "utf8")) as { id: string }).id;
+    const d = localDriver({ ...decl("local", ["local"]), id }, dir);
     expect(await d.verify!("artifacts", hash)).toEqual({ ok: true, size: 21 });
     expect(await d.verify!("artifacts", "0".repeat(64))).toBeNull();
     const p = join(dir, "artifacts", hash.slice(0, 2), hash);

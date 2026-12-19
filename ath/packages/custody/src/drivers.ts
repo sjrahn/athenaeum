@@ -91,17 +91,39 @@ export async function pace(
   if (owed > 0) await sleep(owed);
 }
 
+function isStore(decl: StoreDecl, text: string): boolean {
+  try {
+    const mark = Bun.YAML.parse(text) as { id?: string; role?: string };
+    return mark?.id === decl.id && (mark.role === undefined || mark.role === decl.role);
+  } catch {
+    return false;
+  }
+}
+
 export function localDriver(decl: StoreDecl, root: string, bwlimit?: number): Driver {
   if (decl.role === "observed") return observedDriver(decl, root);
-  const path = (t: Tree, h: string) => join(root, t, h.slice(0, 2), h);
+  const mounted = () => {
+    try {
+      return isStore(decl, readFileSync(join(root, "store.yaml"), "utf8"));
+    } catch {
+      return false;
+    }
+  };
+  const requireMounted = () => {
+    if (!mounted())
+      throw new AthError("EXTERNAL", `${decl.name}: no store with the declared identity at ${root} (unplugged, unmounted or moved)`);
+  };
+  const path = (t: Tree, h: string) => {
+    requireMounted();
+    return join(root, t, h.slice(0, 2), h);
+  };
   return {
     decl,
     capabilities: ["inventory", "get", "put", "remove", "stat"],
-    available: async () => existsSync(join(root, "store.yaml")),
+    available: async () => mounted(),
     async inventory() {
       // an unmounted disk leaves an empty mountpoint: without the store's mark nothing is read, so nothing reads as lost
-      if (!existsSync(join(root, "store.yaml")))
-        throw new AthError("EXTERNAL", `${decl.name}: no store is at ${root} (unplugged, unmounted or moved); nothing read`);
+      requireMounted();
       const out: Present[] = [];
       for (const t of TREES) {
         const dir = join(root, t);
@@ -133,7 +155,7 @@ export function localDriver(decl: StoreDecl, root: string, bwlimit?: number): Dr
       const p = path(t, h);
       if (existsSync(p)) return;
       if ((await blake3Hex(bytes)) !== h) throw new AthError("CONFLICT", `bytes hash otherwise than ${h}`);
-      if (!existsSync(join(root, "store.yaml"))) throw new AthError("EXTERNAL", `${decl.name}: no store is at ${root}; nothing written`);
+      requireMounted();
       const t0 = performance.now();
       const tmp = writeTemp(p, bytes, 0o444);
       await pace(bytes.length, t0, bwlimit);
@@ -142,14 +164,19 @@ export function localDriver(decl: StoreDecl, root: string, bwlimit?: number): Dr
         throw new AthError("EXTERNAL", `the copy of ${h} in ${decl.name} did not verify as written`);
       }
       mkdirSync(dirname(p), { recursive: true });
+      requireMounted();
       renameSync(tmp, p);
       fsyncDir(dirname(p));
     },
-    pathOf: (t, h) => (existsSync(path(t, h)) ? path(t, h) : null),
+    pathOf: (t, h) => {
+      if (!mounted()) return null;
+      const p = path(t, h);
+      return existsSync(p) ? p : null;
+    },
     async putFile(t, h, src) {
       const p = path(t, h);
       if (existsSync(p)) return "copy";
-      if (!existsSync(join(root, "store.yaml"))) throw new AthError("EXTERNAL", `${decl.name}: no store is at ${root}; nothing written`);
+      requireMounted();
       mkdirSync(dirname(p), { recursive: true });
       const tmp = `${p}.${process.pid}.tmp`;
       const t0 = performance.now();
@@ -168,6 +195,7 @@ export function localDriver(decl: StoreDecl, root: string, bwlimit?: number): Dr
         rmSync(tmp, { force: true });
         throw new AthError("EXTERNAL", `the copy of ${h} in ${decl.name} did not verify as written`);
       }
+      requireMounted();
       renameSync(tmp, p);
       fsyncDir(dirname(p));
       return how;
@@ -372,7 +400,10 @@ export function rcloneDriver(decl: StoreDecl, remote: string, bin = "rclone", bw
     decl,
     stream: (t, h, sink, signal) => cat(at(t, h), sink, signal),
     capabilities: ["inventory", "get", "put", "remove", "stat"],
-    available: async () => (await run(["cat", `${remote.replace(/\/$/, "")}/store.yaml`]).catch(() => null))?.ok === true,
+    available: async () => {
+      const marker = await run(["cat", `${remote.replace(/\/$/, "")}/store.yaml`]).catch(() => null);
+      return !!marker?.ok && isStore(decl, new TextDecoder().decode(marker.out));
+    },
     async inventory() {
       const out: Present[] = [];
       for (const t of TREES) {
