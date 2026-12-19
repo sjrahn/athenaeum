@@ -419,3 +419,51 @@ test("support cache never hides a changed reader version or permits a downgrade 
   writeFileSync(name(6), content("zip.intrinsics@1"));
   expect((await run("instance", "show")).code).toBe(0);
 });
+
+test("the container lookup survives deletion or damage and invalidates on edits, removals and in-command writes", async () => {
+  const { openInstance, containersIndex, writeRecord } = await import("@ath/engine/instance/instance.ts");
+  const { requireSupport } = await import("@ath/engine/instance/support.ts");
+  const dir = scratch();
+  const root = await init(join(dir, "library"));
+  const host = hostPaths({ ...process.env, XDG_CACHE_HOME: join(dir, "cache") });
+  const name = (n: number) => `ab${n.toString(16).padStart(62, "0")}`;
+  const child = "c".repeat(64);
+  const part = "0".repeat(64);
+  const record = (path: string) => ({
+    intrinsics: {
+      op: "zip.intrinsics@3",
+      mime: "application/zip",
+      bytes: 200,
+      constituents: [{ path, blake3: child, kind: "asset", constituents: [{ kind: "part", path: "0", blake3: part }] }],
+    },
+  });
+  const i = openInstance(root, host);
+  for (let n = 0; n < 258; n++) writeRecord(i, name(n), record("first.mp4"));
+  const inspect = () => {
+    const inst = openInstance(root, host);
+    requireSupport(inst, host);
+    return inst;
+  };
+  const path = join(host.cache, "containers-v1", i.config.id, "ab.json");
+  const wanted = containersIndex(inspect());
+  expect(wanted.get(child)).toHaveLength(258);
+  expect(wanted.get(part)).toHaveLength(1);
+  expect(existsSync(path)).toBe(true);
+  expect(containersIndex(inspect())).toEqual(wanted);
+  const original = readFileSync(path);
+  const damaged = Buffer.from(original);
+  damaged[damaged.indexOf("first.mp4")] = 98;
+  writeFileSync(path, damaged);
+  expect(containersIndex(inspect())).toEqual(wanted);
+  expect(readFileSync(path).equals(original)).toBe(true);
+  unlinkSync(path);
+  expect(containersIndex(inspect())).toEqual(wanted);
+  expect(readFileSync(path).equals(original)).toBe(true);
+  writeRecord(i, name(1), record("other.mp4"));
+  unlinkSync(join(root, "corpus/records/ab", `${name(2)}.yaml`));
+  const fresh = inspect();
+  expect(containersIndex(fresh).get(child)).toHaveLength(257);
+  expect(containersIndex(fresh).get(child)?.[1]?.path).toBe("other.mp4");
+  writeRecord(fresh, name(1), record("third.mp4"));
+  expect(containersIndex(fresh).get(child)?.[1]?.path).toBe("third.mp4");
+});

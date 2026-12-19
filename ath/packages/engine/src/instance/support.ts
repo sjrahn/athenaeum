@@ -8,6 +8,7 @@ import { formatOf, intrinsicsOp, parseIntrinsicsOp } from "../formats/index.ts";
 import { vocabularyCheck } from "../vocab/check.ts";
 import { loadVocabulary } from "../vocab/load.ts";
 import { chain, type Instance, ownRecord, ownRecords, recordPath } from "./instance.ts";
+import { cacheRoutes } from "./routes.ts";
 
 export function intrinsicsProblem(op: unknown, mime: string): string | null {
   const have = parseIntrinsicsOp(op);
@@ -76,6 +77,8 @@ export function requireSupport(inst: Instance, host: HostPaths, full = false) {
       if (issue) throw new AthError("CONFIG", `this tool cannot serve the chain: ${label(x)}: ${hash}: ${issue}`);
       if (stamp) next[hash] = h;
     }
+    if (cache && !x.base && Object.keys(next).length === hashes.length)
+      cacheRoutes(x, join(host.cache, "containers-v1", x.config.id), next);
     if (cache && (changed || Object.keys(saved).length !== Object.keys(next).length)) {
       try {
         writeAtomic(file, JSON.stringify(next), 0o600);

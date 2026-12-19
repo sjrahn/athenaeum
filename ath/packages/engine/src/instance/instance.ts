@@ -12,6 +12,7 @@ import type { HostPaths } from "@ath/kit/xdg.ts";
 import type { J } from "../formats/format.ts";
 import { emitRecord, loadRecord, type RecordDoc } from "../record/document.ts";
 import { type InstanceConfig, parseConfig } from "./config.ts";
+import { invalidateRoutes, visitConstituents } from "./routes.ts";
 
 export interface Instance {
   /** Where its files are read from: the working tree for the instance pointed at, the cache for a base. */
@@ -132,6 +133,7 @@ export function writeRecord(i: Instance, hash: string, r: RecordDoc): string {
   if (!isDeepStrictEqual(r, reopened)) throw new AthError("CONFLICT", "record would lose data on reload");
   writeAtomic(p, text);
   containerMaps.delete(i);
+  invalidateRoutes(i);
   return relative(i.root, p);
 }
 
@@ -175,19 +177,35 @@ export function containersIndex(i: Instance): Map<string, ContainerRef[]> {
   const cached = containerMaps.get(i);
   if (cached) return cached;
   const out = new Map<string, ContainerRef[]>();
+  // Identical embedded resources can occur in thousands of captures. Compare short lists directly,
+  // then index repeated occurrences to keep constructing the reverse map linear.
+  const frequent = new Map<string, Set<string>>();
   const walk = (container: string, cs: Listed[]) => {
     for (const c of cs) {
       const list = out.get(c.blake3) ?? [];
-      const seen = list.some((x) => x.container === container && x.path === c.path);
+      let seen: boolean;
+      if (list.length < 16) seen = list.some((x) => x.container === container && x.path === c.path);
+      else {
+        let keys = frequent.get(c.blake3);
+        if (!keys) {
+          keys = new Set(list.map((x) => x.container + x.path));
+          frequent.set(c.blake3, keys);
+        }
+        const k = container + c.path;
+        seen = keys.has(k);
+        keys.add(k);
+      }
       if (!seen) list.push({ container, path: c.path, kind: c.kind, ...(c.constituents ? { constituents: c.constituents as J[] } : {}) });
       out.set(c.blake3, list);
       if (!seen && Array.isArray(c.constituents)) walk(c.blake3, c.constituents);
     }
   };
-  for (const h of holdings(i).keys()) {
-    const cs = recordView(i, h)?.record.intrinsics?.constituents;
-    if (Array.isArray(cs)) walk(h, cs as Listed[]);
-  }
+  visitConstituents(
+    i,
+    holdings(i).keys(),
+    (h) => recordView(i, h)?.record.intrinsics?.constituents,
+    (h, cs) => walk(h, cs as Listed[]),
+  );
   containerMaps.set(i, out);
   return out;
 }
