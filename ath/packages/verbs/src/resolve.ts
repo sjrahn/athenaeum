@@ -5,7 +5,7 @@
 import { resolve as resolvePath } from "node:path";
 import { defineContract, z } from "@ath/contracts";
 import { type Opened, traceLines } from "@ath/custody";
-import { formatAddress, parseAddress, type Region } from "@ath/engine/address/address.ts";
+import { formatAddress, parseAddress } from "@ath/engine/address/address.ts";
 import { regionProblem } from "@ath/engine/address/anchor.ts";
 import { formatOf, intrinsicsOf, intrinsicsOfSource, Parses, surfaceAt } from "@ath/engine/formats/index.ts";
 import { renderPage } from "@ath/engine/formats/pdf/render.ts";
@@ -16,7 +16,7 @@ import { navigation } from "@ath/engine/structure/designate.ts";
 import { defineCommand } from "@ath/kit/define.ts";
 import { AthError } from "@ath/kit/errors.ts";
 import { oneBuffer, writeAtomic } from "@ath/kit/fs.ts";
-import { readAll, writeRange } from "@ath/kit/source.ts";
+import { readAll, spoolVerified, writeRange } from "@ath/kit/source.ts";
 import { resolver } from "./artifacts.ts";
 import { custodyIndex, instanceOf } from "./context.ts";
 import { renderInfo, renderMedia } from "./media-render.ts";
@@ -30,7 +30,11 @@ const contract = defineContract({
     positionals: [{ name: "anchor", required: true, help: "ath://<hash or prefix>?<at>, or a hash" }],
     flags: {
       trace: { type: "boolean", help: "the route custody took, and every other residence the index knows" },
-      out: { type: "string", metavar: "FILE", help: "write one region locally (PDF as PNG, timed audio as WAV, timed video as MP4)" },
+      out: {
+        type: "string",
+        metavar: "FILE",
+        help: "write one region locally (PDF as PNG, timed audio as WAV, timed video as MP4, parts as their exact bytes)",
+      },
     },
   },
   data: z.object({
@@ -46,6 +50,7 @@ const contract = defineContract({
     route: z.array(z.string()).optional(),
     out: z.string().optional(),
     render: renderInfo.optional(),
+    part: z.object({ path: z.string(), blake3: z.string(), bytes: z.number() }).optional(),
   }),
 });
 
@@ -73,7 +78,7 @@ export const resolveCommand = defineCommand({
     let opened: Opened | undefined;
     try {
       const supplied = new Map<string, { container: string; path: string }>();
-      const { open, resolve } = resolver(ctx, inst, index, supplied);
+      const { open, resolve, deps } = resolver(ctx, inst, index, supplied);
       let address: ReturnType<typeof parseAddress>;
       try {
         address = parseAddress(query);
@@ -121,6 +126,7 @@ export const resolveCommand = defineCommand({
       };
       let intr = await intrinsicsFor(hash);
       // a route to an asset canonicalises to the asset's own id; the rest of the address applies in it
+      let part: { path: string; blake3: string } | undefined;
       const paths = new Set(address.regions.map((r) => r.path));
       if (paths.size === 1 && [...paths][0] !== undefined) {
         const path = [...paths][0]!;
@@ -137,7 +143,7 @@ export const resolveCommand = defineCommand({
             ...(address.aspect ? { aspect: address.aspect } : {}),
           };
           intr = await intrinsicsFor(hash);
-        }
+        } else if (c.kind === "part") part = c;
       } else if (paths.size > 1) throw new AthError("USAGE", "a union routes into one constituent at most");
       for (const r of address.regions) {
         const p = regionProblem(intr, r);
@@ -207,9 +213,23 @@ export const resolveCommand = defineCommand({
           data.render = clip.info;
         } else if (r.whole) writeRange(out, got.source);
         else if (r.path === undefined && r.bytes) writeRange(out, got.source, r.bytes[0], r.bytes[1]);
-        else {
-          writeAtomic(out, await bytesAt(readAll(got.source), mime, r), 0o600);
-        }
+        else if (part && !address.aspect && Object.keys(r).every((axis) => axis === "path" || axis === "bytes")) {
+          // Parts remain on the parent. Export only from that verified source. Resolving
+          // the listed digest elsewhere could hide an incorrect path or stale projection.
+          const selected = part;
+          const source = await spoolVerified(selected.blake3, (sink) => deps.extractTo!(got.source, hash, selected.path, sink));
+          if (!source) throw new AthError("NOT_FOUND", "cannot read the selected part");
+          try {
+            const [start, end] = r.bytes ?? [0, source.size];
+            if (end > source.size) throw new AthError("NOT_FOUND", "byte range runs past the selected part");
+            writeRange(out, source, start, end);
+            data.part = { path: selected.path, blake3: selected.blake3, bytes: source.size };
+          } finally {
+            source.close();
+          }
+        } else if (mime === "application/pdf" && r.page !== undefined && r.col === undefined) {
+          writeAtomic(out, await renderPage(readAll(got.source), r.page, 2, r.bbox), 0o600);
+        } else throw new AthError("USAGE", "no byte rendering for this region; use a supported interval, part, span or page");
         data.out = out;
       }
       return { data };
@@ -228,12 +248,7 @@ export const resolveCommand = defineCommand({
     if (d.surface !== null) io.out(`surface  ${d.surface}\n`);
     for (const l of d.route ?? []) io.out(`${l}\n`);
     if (d.render) io.out(`rendered ${d.render.mime} · ${d.render.bytes} bytes · ${d.render.blake3}\n`);
+    if (d.part) io.out(`part ${JSON.stringify(d.part.path)} · ${d.part.bytes} bytes · ${d.part.blake3}\n`);
     if (d.out) io.out(`wrote ${d.out}\n`);
   },
 });
-
-/** Never substitute the entire artifact for an unsupported selection. */
-async function bytesAt(bytes: Uint8Array, mime: string | null, r: Region): Promise<Uint8Array> {
-  if (mime === "application/pdf" && r.page !== undefined && r.col === undefined) return renderPage(bytes, r.page, 2, r.bbox);
-  throw new AthError("USAGE", "no byte rendering for this region; use a supported interval, span or page");
-}

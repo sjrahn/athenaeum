@@ -39,10 +39,16 @@ For timed local output and the media integration tests, put FFmpeg and ffprobe o
 The build needs libx264, AAC and PCM s16le support. The CLI can inspect metadata without them.
 
 ```sh
+bin/ath --json resolve 'ath://<full-hash>?path=1' --out samples.raw
 bin/ath --json resolve 'ath://<full-hash>?t=2,4' --out clip.mp4
 bin/ath --json resolve 'ath://<full-hash>?path=1&t=2,4' --out sound.wav
 bin/ath --json resolve 'ath://<full-hash>?path=0&t=2,4&bbox=0,0,0.5,1' --out left.mp4
 ```
+
+A path by itself exports the exact part from its verified parent. For a recording this
+gives the encoded samples in their original order. Add a time range for a playable clip.
+The parent remains the subject. The `part` field gives the path, BLAKE3 and byte count
+of the complete part, including when exporting only a byte range in a decoded mail part.
 
 Use track numbers from the record. These examples assume one video track at 0 and one audio
 track at 1. A crop excludes audio and uses stored orientation. A timed selection is transcoded

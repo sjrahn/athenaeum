@@ -7,6 +7,7 @@ import { regionProblem } from "@ath/engine/address/anchor.ts";
 import { intrinsicsOf, intrinsicsOfFile } from "@ath/engine/formats/index.ts";
 import { mediaFromSource } from "@ath/engine/formats/media/media.ts";
 import { bindEntry, entryState, type Target } from "@ath/engine/graph/binding.ts";
+import { oneBuffer } from "@ath/kit/fs.ts";
 import { blake3Hex } from "@ath/kit/hash.ts";
 import { invoke } from "@ath/kit/invoke.ts";
 import { mediaPlan } from "@ath/verbs/media-render.ts";
@@ -119,7 +120,7 @@ test("local resolve renders bounded, inspectable clips. No metadata-only request
   expect(timing.audio!.source).toEqual({ clock: [1, 44100], spans: [[22712, 46526]] });
   const dest = join(dir, "untouched");
   writeFileSync(dest, "safe");
-  for (const at of ["path=1", "t=5,7", "path=1&t=0,1&bbox=0,0,1,1", "t=0,0.5;t=1,1.5"]) {
+  for (const at of ["path=999", "path=1&bytes=0,1", "t=5,7", "path=1&t=0,1&bbox=0,0,1,1", "t=0,0.5;t=1,1.5"]) {
     expect((await cmd("resolve", `${h}?${at}`, "--out", dest)).code).not.toBe(0);
   }
   const request = await invoke({
@@ -210,4 +211,66 @@ test("the presentation map keeps gaps and variable frame spacing, refuses unknow
     log.replace(audio(1, 30), audio(1, 24)),
   ])
     expect(() => measureTimeline(bad, probe, plan, box)).toThrow("timeline");
+});
+
+test("whole tracks export verified samples under their parent address, never the movie or an unrelated copy", async () => {
+  const dir = scratch();
+  const root = join(dir, "library");
+  const env = { ATH_ACTOR: "reader-a" };
+  const clip = join(TESTDATA, "synthetic/countdown.mp4");
+  const bytes = readFileSync(clip);
+  const hash = await blake3Hex(bytes);
+  const expected = await intrinsicsOf(bytes, "video/mp4");
+  const run = (...args: string[]) => ath(["--json", "--root", root, ...args], { env, cwd: dir });
+  expect((await ath(["instance", "init", root], { env })).code).toBe(0);
+  expect((await run("ingest", clip)).code).toBe(0);
+  const output = join(dir, "track.raw");
+  const prior = oneBuffer.most;
+  oneBuffer.most = bytes.length - 1;
+  try {
+    for (const item of expected.constituents) {
+      const anchor = `ath://${hash}?path=${item.path}`;
+      const result = await run("--profile", "reader", "resolve", anchor, "--trace", "--out", output);
+      expect(result.code, result.stdout).toBe(0);
+      const actual = readFileSync(output);
+      expect(await blake3Hex(actual)).toBe(item.blake3);
+      expect(actual.equals(item.read())).toBe(true);
+      expect(statSync(output).mode & 0o077).toBe(0);
+      expect(result.json()).toMatchObject({
+        data: { anchor, artifact: hash, part: { path: item.path, blake3: item.blake3, bytes: actual.length } },
+      });
+    }
+  } finally {
+    oneBuffer.most = prior;
+  }
+  const [first, second] = expected.constituents;
+  // A stale member digest must fail even when the other track can supply those bytes.
+  const record = join(root, "corpus/records", hash.slice(0, 2), `${hash}.yaml`);
+  const before = readFileSync(record, "utf8");
+  writeFileSync(record, before.replace(first!.blake3, second!.blake3));
+  writeFileSync(output, "keep");
+  const bad = await run("resolve", `ath://${hash}?path=${first!.path}`, "--out", output);
+  expect(bad.code).not.toBe(0);
+  expect(readFileSync(output, "utf8")).toBe("keep");
+});
+
+test("byte ranges inside a MIME part use that part's decoded bytes with bounds checked before writing", async () => {
+  const dir = scratch();
+  const root = join(dir, "library");
+  const env = { ATH_ACTOR: "reader-a" };
+  const email = join(TESTDATA, "synthetic/synthetic-message.eml");
+  const hash = await blake3Hex(readFileSync(email));
+  const run = (...args: string[]) => ath(["--json", "--root", root, ...args], { env, cwd: dir });
+  expect((await ath(["instance", "init", root], { env })).code).toBe(0);
+  expect((await run("ingest", email)).code).toBe(0);
+  const output = join(dir, "body.txt");
+  const anchor = `ath://${hash}?path=1`;
+  const result = await run("resolve", `${anchor}&bytes=0,27`, "--out", output);
+  expect(result.code, result.stdout).toBe(0);
+  expect(readFileSync(output, "utf8")).toBe("This is the reply-text body");
+  for (const more of ["&bytes=0,99999", "&page=1", "&bytes=0,27&col=1"]) {
+    const bad = await run("resolve", anchor + more, "--out", output);
+    expect(bad.code).not.toBe(0);
+    expect(readFileSync(output, "utf8")).toBe("This is the reply-text body");
+  }
 });
