@@ -338,6 +338,21 @@ export class Manifest {
 
   // ── walk phase: one transaction, committed once at the end of the walk ────────────────
 
+  /** Open runs are never marked complete retroactively. A future walk can confirm
+   * their cached results, but only for the entries it actually sees again. */
+  interrupted(): Set<number> {
+    return new Set(
+      this.db
+        .query<{ generation: bigint }, []>("SELECT generation FROM generations WHERE finished_at IS NULL")
+        .all()
+        .map((r) => Number(r.generation)),
+    );
+  }
+
+  confirmIdentity(dev: bigint, ino: bigint, generation: number): void {
+    this.db.run("UPDATE identities SET generation = ? WHERE dev = ? AND ino = ?", [generation, dev, ino]);
+  }
+
   beginWalk(): void {
     this.db.run("DROP TABLE IF EXISTS temp.walk_seen");
     this.db.run("CREATE TEMP TABLE walk_seen (path TEXT PRIMARY KEY) WITHOUT ROWID");

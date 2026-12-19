@@ -8,6 +8,7 @@ import { copyFile, rename, stat, unlink, utimes } from "node:fs/promises";
 import { hostname } from "node:os";
 import { join } from "node:path";
 import { identityKey, MANIFEST_DIRNAME, MANIFEST_FILENAME, SCHEMA_VERSION, STATE_FILENAME } from "../src/schema.ts";
+import { observationOf } from "../src/testimony.ts";
 import { cleanupAll, loadState, put, runScan, tmpTree } from "./fixtures.ts";
 
 afterAll(cleanupAll);
@@ -173,4 +174,25 @@ test("a manifest begun before the host was recorded gains it on its next run", a
   const published = new Database(join(root, MANIFEST_DIRNAME, MANIFEST_FILENAME), { readonly: true });
   expect(published.query("SELECT value FROM meta WHERE key = 'host'").get()).toEqual({ value: hostname() });
   published.close();
+});
+
+test("only a completed scan can testify, including when it reused a committed batch", async () => {
+  const root = await tmpTree();
+  for (const f of ["a", "b", "c"]) await put(root, f, f);
+  await expect(runScan(root, { concurrency: 1, _identityBatchSize: 1, _faultAfterHashes: 2 })).rejects.toThrow();
+  const { hashCount, manifestDir } = await runScan(root);
+  expect(hashCount).toBeLessThan(3);
+  for (const f of ["a", "b", "c"]) expect(observationOf(manifestDir, f)?.generation).toBe(2);
+  const db = new Database(join(manifestDir, MANIFEST_FILENAME));
+  try {
+    db.run("UPDATE paths SET generation = 1 WHERE path = 'a'");
+    db.run("UPDATE identities SET generation = 1 WHERE (dev,ino) IN (SELECT dev,ino FROM paths WHERE path='b')");
+    db.run("ALTER TABLE identities DROP COLUMN btime_ns");
+    db.run("PRAGMA user_version=2");
+  } finally {
+    db.close();
+  }
+  expect(observationOf(manifestDir, "a")).toBeNull();
+  expect(observationOf(manifestDir, "b")).toBeNull();
+  expect(observationOf(manifestDir, "c")).toMatchObject({ birth: null, generation: 2 });
 });

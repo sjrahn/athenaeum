@@ -376,6 +376,9 @@ async function walkPhase(
 ): Promise<{ toHash: FileEntry[]; bytesToHash: bigint }> {
   const { root, log } = opts;
 
+  const interrupted = mf.interrupted();
+  interrupted.delete(gen);
+
   // Custom --ignore patterns always apply, layered on top of the built-in defaults unless
   // --no-default-ignores dropped them.
   const ignorePatterns = [...(opts.noDefaultIgnores ? [] : DEFAULT_IGNORE_PATTERNS), ...(opts.ignorePatterns ?? [])];
@@ -471,7 +474,7 @@ async function walkPhase(
       // inode in this run must dedupe against what's already queued, not just prior state.
       const needHash = !queuedKeys.has(key) && !migrated && (full || !contentKnown);
 
-      if (pathChanged) {
+      if (pathChanged || interrupted.has(prevPath.generation)) {
         // A new path onto an already-known, unchanged identity is a rename or new hardlink to
         // pre-existing content: zero re-hash. (A brand-new file is counted by `hashed`.)
         if (!prevPath && contentKnown) summary.moved++;
@@ -483,6 +486,7 @@ async function walkPhase(
         toHash.push(entry);
         bytesToHash += entry.size;
       } else if (!migrated && existing) {
+        if (contentKnown && interrupted.has(existing.generation)) mf.confirmIdentity(entry.dev, entry.ino, gen);
         // A KNOWN, unchanged identity (no re-hash this walk): refresh drifted/NULL stat facts,
         // and backfill mime_claim for a pre-v3 (or previously-unsniffed) row — both zero-hash,
         // walk-time-only writes inside the open walk transaction. Safe against duplicate work

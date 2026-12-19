@@ -50,6 +50,8 @@ const second = (ns: bigint) => `${new Date(Number(ns / 1000000n)).toISOString().
 export function observationOf(manifestDir: string, path: string): Observation | null {
   const db = new Database(join(manifestDir, "manifest.sqlite"), { readonly: true, safeIntegers: true });
   try {
+    const version = Number(db.query<{ user_version: bigint }, []>("PRAGMA user_version").get()?.user_version);
+    if (version !== 2 && version !== 3) throw new Error(`Unsupported scanner manifest schema ${version}`);
     const meta = new Map(
       db
         .query<{ key: string; value: string }, []>("SELECT key, value FROM meta")
@@ -58,13 +60,16 @@ export function observationOf(manifestDir: string, path: string): Observation | 
     );
     const row = db
       .query<{ blake3: string; size: bigint; mtime_ns: bigint; btime_ns: bigint | null; generation: bigint }, [string]>(
-        "SELECT i.blake3, i.size, i.mtime_ns, i.btime_ns, i.generation FROM paths p JOIN identities i ON i.dev = p.dev AND i.ino = p.ino WHERE p.path = ?",
+        `SELECT i.blake3, i.size, i.mtime_ns, ${version === 3 ? "i.btime_ns" : "NULL AS btime_ns"}, i.generation
+           FROM paths p JOIN identities i ON i.dev = p.dev AND i.ino = p.ino
+           JOIN generations g ON g.generation = p.generation AND g.finished_at IS NOT NULL WHERE p.path = ?`,
       )
       .get(path);
     if (!row) return null;
     const gen = db
       .query<{ finished_at: string | null; scanner: string }, [bigint]>("SELECT finished_at, scanner FROM generations WHERE generation = ?")
       .get(row.generation);
+    if (!gen?.finished_at) return null;
     return {
       hash: row.blake3,
       host: meta.get("host") ?? hostname(),
@@ -74,8 +79,8 @@ export function observationOf(manifestDir: string, path: string): Observation | 
       mtime: second(row.mtime_ns),
       birth: row.btime_ns === null ? null : second(row.btime_ns),
       generation: Number(row.generation),
-      scanner: gen?.scanner ?? meta.get("scanner") ?? "unknown",
-      at: gen?.finished_at ? `${gen.finished_at.slice(0, 19)}Z` : `${new Date(0).toISOString().slice(0, 19)}Z`,
+      scanner: gen.scanner,
+      at: `${gen.finished_at.slice(0, 19)}Z`,
     };
   } finally {
     db.close();

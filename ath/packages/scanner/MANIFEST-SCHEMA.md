@@ -253,13 +253,19 @@ tree is a normal complete generation, not a special case.
    NOT NULL`. Rows from a still-open (interrupted) generation may be present (they travel
    with the file since it's a whole-file copy) — ignore them; they represent a run that never
    completed on the writer side.
+   Check both the path and its identity. A resumed walk can reuse an interrupted
+   run's cached digest. When it sees the same path and confirms the identity again,
+   it assigns the affected rows to the new generation. The old generation stays open.
+   A targeted walk leaves unrelated rows alone.
 4. Resolve residence — path, size, mtime, blake3 — with the reader join:
    ```sql
    SELECT p.path, i.size, i.mtime_ns, i.blake3
    FROM paths p JOIN identities i ON p.dev = i.dev AND p.ino = i.ino
+   JOIN generations gp ON gp.generation = p.generation AND gp.finished_at IS NOT NULL
+   JOIN generations gi ON gi.generation = i.generation AND gi.finished_at IS NOT NULL
    ```
-5. **Resolving a blake3 → paths** (promote-by-hash): `SELECT path FROM paths p JOIN
-   identities i ON p.dev=i.dev AND p.ino=i.ino WHERE i.blake3 = ?` — the `idx_identities_blake3`
+5. **Resolving a blake3 → paths** (promote-by-hash) uses the same join with
+   `WHERE i.blake3 = ?` — the `idx_identities_blake3`
    index makes this an indexed lookup, not a table scan. An identity with zero referencing
    paths is stale (a deleted file not yet compacted away) and won't appear in this join.
 6. **Comparing `mtime_ns` across an SMB mount**: if the reader is comparing timestamps it
