@@ -2,6 +2,7 @@ import { afterEach, expect, test } from "bun:test";
 import { mkdirSync, mkdtempSync, realpathSync, renameSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
+import { buildRegistry } from "@ath/cli/main.ts";
 import { intrinsicsOf } from "@ath/engine/formats/index.ts";
 import { emitRecord } from "@ath/engine/record/document.ts";
 import type { Catalogue } from "@ath/inspector/catalog.ts";
@@ -9,7 +10,9 @@ import { inspector } from "@ath/inspector/http.ts";
 import { interval, original, Sources } from "@ath/inspector/sources.ts";
 import { blake3Hex } from "@ath/kit/hash.ts";
 import { hostPaths } from "@ath/kit/xdg.ts";
+import { routes } from "@ath/verbs/serve.ts";
 import { zipSync } from "../packages/inspector/vendor/fflate.module.js";
+import { ath } from "./harness.ts";
 import { fixtureEnv } from "./inspector/env.ts";
 
 function location(root: string, host = `${root}-host`) {
@@ -347,6 +350,97 @@ test("resolve a record from a verified nested container when its loose file is g
   expect(await (await call(`api/v1/0/owner/${x.h.slice(0, 12)}`)).json()).toEqual({ owner: outer.h, hash: x.h });
   rmSync(outer.artifact);
   expect((await call(x.route)).status).toBe(404);
+});
+
+function serve(a: ReturnType<typeof lib>, hostname = "127.0.0.1", inspectorOnly = false) {
+  const host = "127.0.0.1:8800";
+  const app = routes({
+    root: a.root,
+    cwd: a.root,
+    env: fixtureEnv(a.host),
+    registry: buildRegistry(),
+    hostname,
+    port: 8800,
+    inspectorOnly,
+  });
+  clients.push(app);
+  const request = (path: string, headers: Record<string, string> = {}, method = "GET") =>
+    app.fetch(new Request(`http://${host}${path}`, { method, headers: { Host: host, ...headers } }), 8800);
+  return { request, prefix: app.prefix };
+}
+
+test("serve keeps JSON discovery, the local browser and its session link separate", async () => {
+  const a = lib();
+  const x = await a.add();
+  const { request, prefix } = serve(a);
+  expect(prefix).toMatch(/^\/[a-f0-9]{32}\/$/);
+  expect(serve(a).prefix).not.toBe(prefix);
+  for (const p of ["/", "/v1"]) {
+    const reply = await request(p, { Accept: "text/html" });
+    expect(reply.status).toBe(200);
+    expect(reply.headers.get("content-type")).toContain("application/json");
+    const index = await reply.text();
+    expect(index).toContain("/v1/holdings");
+    expect(index).not.toContain("/v1/serve");
+    expect(index).not.toContain(prefix!);
+  }
+  for (const path of ["/api/v1/instances", "/v1/serve", "/inspector", `/${"0".repeat(32)}/${x.route}`])
+    expect((await request(path)).status).toBe(404);
+  const response = await request(prefix!);
+  expect(response.status).toBe(200);
+  expect(response.headers.get("content-type")).toContain("text/html");
+  const html = await response.text();
+  expect(html).toContain('content="live-v1"');
+  expect(html).toContain("ath serve --open");
+  expect(html).not.toContain('id="u-index"');
+  expect(html).not.toContain(x.h);
+  expect(html).not.toContain(prefix!);
+  expect(html).not.toContain(a.root);
+  expect((await request(prefix!, { Host: "different.invalid" })).status).toBe(404);
+  expect((await request(prefix! + x.route, { Origin: "https://other.invalid" })).status).toBe(403);
+  expect((await request(prefix! + x.route, {}, "POST")).status).toBe(405);
+  expect(await (await request(prefix! + x.route, { Range: "bytes=2-4" })).text()).toBe("cde");
+  const head = await request(prefix! + x.route, {}, "HEAD");
+  expect(head.status).toBe(200);
+  expect(head.headers.get("content-length")).toBe("10");
+  expect(await head.text()).toBe("");
+});
+
+test("non-loopback binds stay API-only and inspector-only sessions expose no public routes", async () => {
+  const a = lib();
+  const x = await a.add();
+  const local = serve(a, undefined, true);
+  for (const path of ["/", "/v1", "/v1/holdings", "/v1/record"]) expect((await local.request(path)).status).toBe(404);
+  expect((await local.request(local.prefix! + x.route)).status).toBe(200);
+  const remote = serve(a, "0.0.0.0");
+  expect(remote.prefix).toBeUndefined();
+  expect((await remote.request("/v1")).status).toBe(200);
+  expect((await remote.request(local.prefix!)).status).toBe(404);
+  expect((await remote.request(local.prefix! + x.route)).status).toBe(404);
+  expect(() => serve(a, "0.0.0.0", true)).toThrow("127.0.0.1");
+});
+
+test("serve --check uses the invoking host, needs no listener and reports skipped records", async () => {
+  const a = lib();
+  const cli = (...flags: string[]) => ath(["--json", "--profile", "reader", "serve", ...flags], { cwd: a.root, env: fixtureEnv(a.host) });
+  const empty = await cli("--check");
+  expect(empty.code).toBe(0);
+  expect(empty.json()).toMatchObject({ ok: true, data: { records: 0, located: 0, skipped: 0, verifiedRange: false } });
+  await a.add();
+  const check = await cli("--check");
+  expect(check.code).toBe(0);
+  expect(check.json()).toMatchObject({
+    ok: true,
+    cmd: "serve",
+    data: { instance: "regression", records: 1, located: 1, skipped: 0, verifiedRange: true },
+  });
+  const extra = await a.add(Buffer.from("broken"));
+  file(extra.rec, "intrinsics: invalid\n");
+  const incomplete = await cli("--check");
+  expect(incomplete.code).toBe(1);
+  expect(incomplete.json()).toMatchObject({ ok: true, data: { records: 1, skipped: 1 } });
+  expect((await cli("--open", "--check")).code).toBe(64);
+  for (const flag of ["--open", "--inspector-only", "--check"]) expect((await cli(flag, "--host", "0.0.0.0")).code).toBe(64);
 });
 
 test("a warm session rechecks access, store declarations and the instance identity before serving another range", async () => {

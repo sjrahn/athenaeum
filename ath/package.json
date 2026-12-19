@@ -41,6 +41,7 @@
   "scripts": {
     "start": "bun run packages/cli/src/main.ts",
     "test": "bun test",
+    "test:inspector": "bun --no-install ./test/inspector/run.ts",
     "typecheck": "tsc --noEmit",
     "lint": "biome check .",
     "format": "biome format --write .",

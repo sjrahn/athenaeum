@@ -159,6 +159,18 @@ describe("serving", () => {
     const { root, work, run } = await setup();
     const s = startServer({ registry: buildRegistry(), root, env: process.env, cwd: root, port: 0, hostname: "127.0.0.1" });
     try {
+      expect(s.inspectorUrl).toMatch(/^http:\/\/127\.0\.0\.1:\d+\/[a-f0-9]{32}\/$/);
+      const headers = { Host: new URL(s.url).host };
+      const catalog = async () => {
+        const response = await fetch(`${s.inspectorUrl}api/v1/0/catalog`, { headers });
+        expect(response.status).toBe(200);
+        return ((await response.json()) as { records: unknown[] }).records;
+      };
+      const page = await fetch(s.inspectorUrl!, { headers });
+      expect(page.headers.get("content-type")).toContain("text/html");
+      expect(await page.text()).toContain('content="live-v1"');
+      expect(await catalog()).toHaveLength(2);
+
       const index = (await (await fetch(`${s.url}/`)).json()) as { verbs: { verb: string }[] };
       expect(index.verbs.map((v) => v.verb)).toContain("holdings");
       expect(index.verbs.map((v) => v.verb)).not.toContain("ingest");
@@ -174,6 +186,7 @@ describe("serving", () => {
       copyFileSync(join(SYN, "cottage-listing.html"), join(work, "listing.html"));
       await ath(["--root", root, "ingest", "listing.html"], { env: A, cwd: work });
       expect(((await (await fetch(`${s.url}/v1/holdings`)).json()) as { data: { records: unknown[] } }).data.records).toHaveLength(3);
+      expect(await catalog()).toHaveLength(3);
     } finally {
       s.stop();
     }

@@ -9,6 +9,25 @@ bun install
 bin/ath whoami                        # or: bun run build && dist/ath whoami on Linux x64
 ```
 
+## Browse an instance
+
+From an instance checkout, run `ath serve --open`. Use `ath --root /path/to/instance serve --open`
+to choose another checkout. The CLI uses the same XDG host settings, base pins and managed local
+stores as the other reader commands. Press Ctrl+C in the terminal to end the session.
+
+| Command | Result |
+| --- | --- |
+| `ath serve` | Print a private inspector link and the existing JSON API address on 127.0.0.1, port 8641. |
+| `ath serve --open --port 0 --inspector-only` | Choose a free port, open the browser and disable the unauthenticated JSON routes. |
+| `ath serve --check` | Load the packaged browser, count readable records and located originals, and verify a sample range when available. No listener starts. |
+
+Open the **Inspector** link printed in the terminal. The base address and `/v1` retain JSON discovery.
+Anyone who can reach that API can query the served instance. Keep the inspector link private.
+A bind address other than `127.0.0.1` serves only the JSON API.
+
+The [inspector](packages/inspector/README.md) ships inside `ath`. Records and originals stay in their
+existing locations. The browser checks for changes while open. No export or background service is needed.
+
 ## Finding a file
 
 `bin/ath holdings --match 'Harbour plans'` searches titles, receipt and source filenames,
@@ -151,7 +170,8 @@ disposable proposals only.
 | `engine` | what an instance is: formats (sniffing, intrinsics, constituents, surfaces, hints), addresses, records, testimony, vocabularies, passes, the graph, checks, export | kit, contracts |
 | `custody` | stores and drivers, the host index, policies, reconcile, resolution | kit, contracts |
 | `scanner` | the residence scanner (`ath-scan`): an observed tree's manifest, its own versioned contract (`MANIFEST-SCHEMA.md`) | kit |
-| `verbs` | every verb of §19.5: a contract over engine and custody functions | kit, contracts, engine, custody |
+| `inspector` | the local artifact browser, record reader, selection tools and verified media streams | kit, engine, custody |
+| `verbs` | every verb of §19.5 and the HTTP router | kit, contracts, engine, custody, scanner, inspector |
 | `daemon` | `athd`: the verbs over a unix socket, the custody schedule; handed the registry | kit, contracts |
 | `cli` | `main.ts`: the registry and the real environment | kit, contracts, verbs, daemon |
 
