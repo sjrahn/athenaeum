@@ -400,6 +400,25 @@ describe("custody", () => {
     expect((v.json() as { data: { failed: unknown[] } }).data.failed).toContainEqual({ store: "local", hash });
   });
 
+  test("a failed managed copy stays on disk and an idempotent retry cannot relabel it verified", async () => {
+    const a = await host();
+    const hash = (await a.ok(["ingest", a.file("x.txt", "original\n")])).results[0].hash as string;
+    const store = join(a.h, "vault");
+    await a.ok(["store", "add", "vault", "--path", store]);
+    await a.ok(["custody", "reconcile"]);
+    const p = join(store, "artifacts", hash.slice(0, 2), hash);
+    chmodSync(p, 0o600);
+    writeFileSync(p, "mismatch\n");
+    const audit = await a.run(["custody", "verify", "vault"]);
+    expect(audit.code).toBe(1);
+    expect(readFileSync(p, "utf8")).toBe("mismatch\n");
+    const retry = await a.run(["custody", "reconcile"]);
+    expect(retry.code).toBe(1);
+    expect(readFileSync(p, "utf8")).toBe("mismatch\n");
+    expect((await a.run(["custody", "status"])).code).toBe(1);
+    expect(readFileSync(join(a.h, "data", "athenaeum", "artifacts", hash.slice(0, 2), hash), "utf8")).toBe("original\n");
+  });
+
   test("a deleted index is rebuilt by inventory, receipts and all", async () => {
     const a = await host();
     const ing = await a.ok(["ingest", a.file("y.txt", "receipts live in the stores\n")]);

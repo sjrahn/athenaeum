@@ -208,6 +208,14 @@ async function hashWhereHeld(d: Driver, tree: Tree, held: string): Promise<{ ok:
  * the filesystem makes one, else streamed — else, or when that file proves not to be its hash, from bytes resolved and
  * verified through every route. Returns the size placed. */
 async function place(driver: Driver, tree: Tree, hash: string, deps: PerformDeps, avoid?: string): Promise<number> {
+  // A retry may find a prior copy, including one whose last verification failed.
+  // Put is allowed to be a no-op. Existence alone cannot earn verified standing.
+  if (await driver.has(tree, hash)) {
+    const existing = await hashWhereHeld(driver, tree, hash);
+    if (!existing?.ok)
+      throw new AthError("CONFLICT", `the existing copy of ${hash} in ${driver.decl.name} failed verification; retained for review`);
+    return existing.size;
+  }
   const src = driver.putFile ? (deps.locate?.(hash, tree, avoid) ?? null) : null;
   if (src && driver.putFile)
     try {
@@ -237,23 +245,23 @@ export async function verifyCopy(site: Site, tree: Tree, held: string, deps: Per
     verified_at: ok ? second(deps.now()) : null,
     generation: prior?.generation ?? 0,
   });
-  if (!ok && v !== null && site.decl.role === "managed") {
+  // §18.1.4. Only the host cache may be removed by a machine. Keep a failed
+  // copy on another managed volume intact, out of standing and available for recovery.
+  if (!ok && v !== null && site.decl.role === "managed" && site.decl.name === "local" && site.decl.tags.includes("local")) {
     await site.driver.remove(tree, held);
-    if (site.decl.tags.includes("local")) {
-      try {
-        const size = await place(site.driver, tree, held, deps, site.decl.id);
-        deps.index.putCopy({
-          store: site.decl.id,
-          tree,
-          hash: held,
-          state: "verified",
-          size,
-          verified_at: second(deps.now()),
-          generation: 0,
-        });
-      } catch {
-        // no other route holds it: the copy is lost here, and status says what that leaves
-      }
+    try {
+      const size = await place(site.driver, tree, held, deps, site.decl.id);
+      deps.index.putCopy({
+        store: site.decl.id,
+        tree,
+        hash: held,
+        state: "verified",
+        size,
+        verified_at: second(deps.now()),
+        generation: 0,
+      });
+    } catch {
+      // no other route holds it: the copy is lost here, and status says what that leaves
     }
   }
   return ok;
