@@ -12,6 +12,7 @@ import { renderPage } from "@ath/engine/formats/pdf/render.ts";
 import { sniffMime } from "@ath/engine/formats/sniff.ts";
 import { containersIndex, holdings, recordView, resolvePrefix } from "@ath/engine/instance/instance.ts";
 import { fieldsOf, readingAt, scopeAt } from "@ath/engine/record/tree.ts";
+import { navigation } from "@ath/engine/structure/designate.ts";
 import { defineCommand } from "@ath/kit/define.ts";
 import { AthError } from "@ath/kit/errors.ts";
 import { oneBuffer, writeAtomic } from "@ath/kit/fs.ts";
@@ -19,6 +20,8 @@ import { readAll, writeRange } from "@ath/kit/source.ts";
 import { resolver } from "./artifacts.ts";
 import { custodyIndex, instanceOf } from "./context.ts";
 import { renderInfo, renderMedia } from "./media-render.ts";
+import { viewTree } from "./tree.ts";
+import { viewer } from "./view.ts";
 
 const contract = defineContract({
   key: "resolve",
@@ -36,6 +39,7 @@ const contract = defineContract({
     mime: z.string().nullable(),
     class: z.string().nullable(),
     bytes: z.number(),
+    cell: z.string().optional(),
     reading: z.record(z.string(), z.unknown()).nullable(),
     scope: z.object({ form: z.union([z.string(), z.array(z.string())]), fields: z.record(z.string(), z.unknown()) }).nullable(),
     surface: z.string().nullable(),
@@ -64,12 +68,28 @@ export const resolveCommand = defineCommand({
       requested.length === 64 && recordView(inst, requested)
         ? requested
         : resolvePrefix(requested, new Set([...holdings(inst).keys(), ...catalog().keys()]));
-    let address = parseAddress(m[2] ?? "whole");
+    const query = m[2] ?? "whole";
     const index = custodyIndex(ctx);
     let opened: Opened | undefined;
     try {
       const supplied = new Map<string, { container: string; path: string }>();
-      const { open } = resolver(ctx, inst, index, supplied);
+      const { open, resolve } = resolver(ctx, inst, index, supplied);
+      let address: ReturnType<typeof parseAddress>;
+      try {
+        address = parseAddress(query);
+      } catch (e) {
+        // Only CLI lookups accept aliases. Stored evidence always has intrinsic coordinates.
+        if (!/^\d+(?:\/\d+)*$/.test(query) && (!/^[a-z][a-z0-9_-]*=/.test(query) || /^(?:path|page|row|t|bbox|bytes|col)=/.test(query)))
+          throw e;
+        const vw = viewer(inst, resolve);
+        const view = await vw.view(hash);
+        if (view.tree.kind !== "stored" && view.tree.kind !== "derived")
+          throw new AthError("NOT_FOUND", "no signed or derived structure for this lookup");
+        const matches = navigation(vw.vocab.vocab, viewTree(view)).select(query);
+        if (!matches.length) throw new AthError("NOT_FOUND", `no scope answers to ${query}`);
+        if (matches.length !== 1) throw new AthError("CONFLICT", `${query} names several scopes. Use tree to select an intrinsic address`);
+        address = parseAddress(matches[0]!.at);
+      }
       const acquire = async (h: string) => {
         if (opened?.trace.hash !== h) {
           opened?.source.close();
@@ -118,8 +138,12 @@ export const resolveCommand = defineCommand({
       const mime = typeof intr.mime === "string" ? intr.mime : null;
       const format = mime ? formatOf(mime) : null;
       const rec = recordView(inst, hash)?.record ?? null;
-      const scope = rec ? scopeAt(rec, at) : null;
-      const reading = rec ? readingAt(rec, at) : null;
+      const column = format?.class === "rendered" ? /&col=(\d+)$/.exec(at) : null;
+      const base = column ? at.slice(0, column.index) : at;
+      const scope = rec ? scopeAt(rec, base) : null;
+      const reading = rec ? readingAt(rec, base) : null;
+      const cell = column ? reading?.cells?.[Number(column[1])] : undefined;
+      if (column && cell === undefined) throw new AthError("NOT_FOUND", "no such cell in this reading");
       let surface: string | null = null;
       const ceiling = Math.min(oneBuffer.most, 8 * 1024 * 1024);
       if (format?.class === "structured" && format.ops[0]) {
@@ -148,6 +172,7 @@ export const resolveCommand = defineCommand({
         class: format?.class ?? null,
         bytes: got.source.size,
         reading: reading as Record<string, unknown> | null,
+        ...(cell !== undefined ? { cell } : {}),
         scope: scope ? { form: scope.form, fields: fieldsOf(scope) } : null,
         surface,
       };
@@ -177,7 +202,8 @@ export const resolveCommand = defineCommand({
     io.out(`${d.anchor}\n${d.mime ?? "?"} · ${d.class ?? "unregistered"} · ${d.bytes} bytes\n`);
     if (d.scope)
       io.out(`scope    ${[d.scope.form].flat().join(", ")} ${Object.keys(d.scope.fields).length ? JSON.stringify(d.scope.fields) : ""}\n`);
-    if (d.reading)
+    if (d.cell !== undefined) io.out(`cell     ${d.cell}\n`);
+    else if (d.reading)
       for (const [k, v] of Object.entries(d.reading)) io.out(`${k.padEnd(8)} ${typeof v === "string" ? v : JSON.stringify(v)}\n`);
     if (d.surface !== null) io.out(`surface  ${d.surface}\n`);
     for (const l of d.route ?? []) io.out(`${l}\n`);

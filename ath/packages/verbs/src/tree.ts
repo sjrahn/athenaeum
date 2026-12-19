@@ -7,12 +7,12 @@ import { canonicalAt } from "@ath/engine/address/address.ts";
 import { holdings, resolvePrefix } from "@ath/engine/instance/instance.ts";
 import type { Scope } from "@ath/engine/record/document.ts";
 import { type DScope, positional } from "@ath/engine/structure/derive.ts";
-import { byDesignators, byPosition, type TreeScope } from "@ath/engine/structure/designate.ts";
+import { navigation, type TreeScope } from "@ath/engine/structure/designate.ts";
 import { defineCommand } from "@ath/kit/define.ts";
 import { AthError } from "@ath/kit/errors.ts";
 import { resolver } from "./artifacts.ts";
 import { custodyIndex, instanceOf } from "./context.ts";
-import { viewer } from "./view.ts";
+import { type View, viewer } from "./view.ts";
 
 const row = z.object({
   position: z.string(),
@@ -21,6 +21,9 @@ const row = z.object({
   fields: z.record(z.string(), z.unknown()),
   text: z.string().nullable(),
   depth: z.number(),
+  paragraph: z.number().optional(),
+  sectionThrough: z.string().optional(),
+  grid: z.array(z.object({ at: z.string(), cells: z.array(z.string()) })).optional(),
 });
 
 /** A derived scope as a tree scope: its fields flat beside its form and address, as a stored scope carries them. */
@@ -31,6 +34,10 @@ const flat = (s: DScope): TreeScope => ({
   ...(s.reads ? { reads: s.reads } : { text: s.text }),
   scopes: s.scopes.map(flat),
 });
+
+export function viewTree(view: View): TreeScope[] {
+  return view.tree.kind === "stored" ? (view.tree.scopes as Scope[]) : (view.tree.scopes as DScope[]).map(flat);
+}
 
 export const treeCommand = defineCommand({
   meta: {
@@ -64,7 +71,8 @@ export const treeCommand = defineCommand({
       const vw = viewer(inst, resolver(ctx, inst, index).resolve);
       const hash = resolvePrefix(a.subject, new Set([...holdings(inst).keys(), ...vw.containers.keys()]));
       const view = await vw.view(hash);
-      const tree: TreeScope[] = view.tree.kind === "stored" ? (view.tree.scopes as Scope[]) : (view.tree.scopes as DScope[]).map(flat);
+      const tree = viewTree(view);
+      const nav = navigation(vw.vocab.vocab, tree);
       const rowOf = (s: TreeScope, path: number[]) => {
         const { form, at, scopes: _s, text, cells, tex, reads, ...fields } = s as TreeScope & { reads?: { text: string } };
         const body =
@@ -75,30 +83,36 @@ export const treeCommand = defineCommand({
               : typeof tex === "string"
                 ? tex
                 : (reads?.text ?? null);
-        return { position: path.join("/"), form, at, fields, text: body, depth: path.length - 1 };
+        return { position: path.join("/"), form, at, fields, text: body, depth: path.length - 1, ...nav.info(s) };
       };
-      const scopes = [...positional(tree)].map(({ scope, path }) => rowOf(scope, path));
-      const data: z.input<typeof row>[] | undefined = a.address
-        ? (() => {
-            const addr = a.address!;
-            if (/^\d+(\/\d+)*$/.test(addr)) {
-              const s = byPosition(tree, addr);
-              if (!s) throw new AthError("NOT_FOUND", `no scope at position ${addr}`);
-              return [rowOf(s, addr.split("/").map(Number))];
-            }
-            let want: string | null = null;
-            try {
-              want = canonicalAt(addr);
-            } catch {
-              want = null;
-            }
-            const hit = want ? scopes.filter((r) => canonicalAt(r.at) === want) : [];
-            if (hit.length) return hit;
-            const named = byDesignators(vw.vocab.vocab, tree, addr);
-            if (!named.length) throw new AthError("NOT_FOUND", `no scope answers to ${addr}`);
-            return named.map((s) => scopes.find((r) => r.at === s.at)!);
-          })()
-        : undefined;
+      const rows = new Map([...positional(tree)].map(({ scope, path }) => [scope, rowOf(scope, path)]));
+      const scopes = [...rows.values()];
+      let data: z.input<typeof row>[] | undefined;
+      if (a.address) {
+        const addr = a.address.replace(/^\?/, "");
+        let want: string | null = null;
+        try {
+          want = canonicalAt(addr);
+        } catch {
+          /* A position or a designator path. */
+        }
+        if (want) {
+          const col = /&col=(\d+)$/.exec(want);
+          const at = col ? want.slice(0, col.index) : want;
+          data = [];
+          for (const [scope, row] of rows) {
+            if (canonicalAt(row.at) !== at) continue;
+            if (!col) data.push(row);
+            else if (Array.isArray(scope.cells) && typeof scope.cells[Number(col[1])] === "string")
+              data.push({ ...row, at: want, text: scope.cells[Number(col[1])] });
+          }
+        } else {
+          data = nav
+            .select(addr)
+            .map(({ scope, at, cell }) => ({ ...rows.get(scope)!, at, ...(cell !== undefined ? { text: cell } : {}) }));
+        }
+        if (!data.length) throw new AthError("NOT_FOUND", `no scope answers to ${addr}`);
+      }
       return {
         data: {
           hash,
