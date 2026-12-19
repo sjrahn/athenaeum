@@ -7,11 +7,13 @@ import { dirname, join } from "node:path";
 import { defineContract, z } from "@ath/contracts";
 import { proxy } from "@ath/engine/export/markdown.ts";
 import { entityQuads, type Quad, quadText, recordQuads, termQuads } from "@ath/engine/export/nquads.ts";
+import { characterRemainder, renderedStructure } from "@ath/engine/export/structured.ts";
 import { isEntityName, ownEntity } from "@ath/engine/graph/entity.ts";
 import { accepted, rulingsOf } from "@ath/engine/graph/rulings.ts";
 import { chain, containersIndex, holdings, ownEntities, ownRecords, recordView, resolvePrefix } from "@ath/engine/instance/instance.ts";
 import { passOf } from "@ath/engine/pass/coverage.ts";
 import { readingOp, unreadUnits } from "@ath/engine/pass/reading-check.ts";
+import type { DScope } from "@ath/engine/structure/derive.ts";
 import { provenance } from "@ath/engine/testimony/testimony.ts";
 import { termFile } from "@ath/engine/vocab/load.ts";
 import { VOCABS } from "@ath/engine/vocab/terms.ts";
@@ -45,7 +47,15 @@ export const exportMarkdown = defineCommand({
       if (!view.record) throw new AthError("NOT_FOUND", `${hash} has no record to export`);
       const acc = [...accepted(rulingsOf(inst))].filter((k) => k.startsWith(`${hash}|`)).map((k) => k.split("|")[1]!);
       let remainder: { units?: number; characters?: [number, number] } = {};
-      if (readingOp(view.format)) {
+      const tree = view.tree.kind === "derived" ? (view.tree.scopes as DScope[]) : [];
+      if (view.format.class === "structured" && view.format.ops.length) {
+        const { source } = await res.open(hash);
+        try {
+          remainder = { characters: characterRemainder(source, String(view.intrinsics.encoding ?? "utf-8"), tree, view.chrome) };
+        } finally {
+          source.close();
+        }
+      } else if (readingOp(view.format)) {
         const parses = await verifiedReadingSource(res, hash, view.format);
         const unread = await unreadUnits(
           view.record,
@@ -55,7 +65,15 @@ export const exportMarkdown = defineCommand({
         );
         if (unread) remainder = { units: unread.length };
       }
-      const markdown = proxy({ hash, record: view.record, vocab: vw.vocab.vocab, accepted: acc, chrome: view.chrome, remainder });
+      const markdown = proxy({
+        hash,
+        ...(view.tree.kind === "derived" ? { derived: renderedStructure(vw.vocab.vocab, tree, view.chrome) } : {}),
+        record: view.record,
+        vocab: vw.vocab.vocab,
+        accepted: acc,
+        chrome: view.chrome,
+        remainder,
+      });
       const containers = containersIndex(inst);
       const chainOf = provenance(
         hash,

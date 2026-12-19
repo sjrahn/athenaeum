@@ -108,7 +108,11 @@ describe("tree", () => {
     expect(t.code, t.stdout).toBe(0);
     const d = (
       t.json() as {
-        data: { shape: string; kind: string; scopes: { position: string; form: string; fields: Record<string, unknown>; text: string }[] };
+        data: {
+          shape: string;
+          kind: string;
+          scopes: { position: string; at: string; form: string; fields: Record<string, unknown>; text: string }[];
+        };
       }
     ).data;
     expect(d).toMatchObject({ shape: "messenger-thread", kind: "derived" });
@@ -122,6 +126,20 @@ describe("tree", () => {
       data: { named: { position: string; at: string }[] };
     };
     expect(pos.data.named[0]!.position).toBe("2");
+    for (const query of ["1", d.scopes[0]!.at]) {
+      const resolved = await ath(["--json", "resolve", `ath://b3387f88?${query}`], { env, cwd: root });
+      expect(resolved.code, resolved.stdout).toBe(0);
+      expect(resolved.json()).toMatchObject({
+        data: { scope: { fields: { sender: "Eli Hale" } }, surface: "Green kettle map walked harbour bread while water carried." },
+      });
+    }
+    const exported = await ath(["--json", "export", "markdown", "b3387f88"], { env, cwd: root });
+    expect(exported.code, exported.stdout).toBe(0);
+    const text = (exported.json() as { data: { markdown: string } }).data.markdown;
+    expect(text).toMatch(/remainder: \d+ of \d+ characters/);
+    expect(text).toContain("Green kettle");
+    expect(text).toContain(`<!-- at ${d.scopes[0]!.at} -->`);
+    expect(text).not.toContain("timestamp_ms");
     const zip = (await ath(["--json", "tree", "da7b858a"], { env, cwd: root })).json() as {
       data: { shape: string; scopes: { form: string; at: string }[] };
     };

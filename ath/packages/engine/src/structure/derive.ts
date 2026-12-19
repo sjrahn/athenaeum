@@ -23,6 +23,7 @@ export type DScope = {
   at: string;
   fields: J;
   cells?: string[];
+  sourceRange?: [number, number];
   /** The node the scope reads, where its shape names one, and the aspect (§11.7.1). */
   reads?: { at: string; aspect: string; text: string };
   /** The selected node's text: the scope's surface where it reads no other node. */
@@ -255,8 +256,25 @@ export function deriveSheet(
     const cells = r.cells.map((c) => c.value);
     if (header && i === header.header) {
       for (const [k, c] of cells.entries()) names.set(k, c);
-      scopes.unshift({ form: String(header.form), at: `row=${i}`, fields: {}, cells, text: cells.join("\t"), scopes: [] });
-    } else if (rows) scopes.push({ form: String(rows.rows), at: `row=${i}`, fields: {}, cells, text: cells.join("\t"), scopes: [] });
+      scopes.unshift({
+        form: String(header.form),
+        at: `row=${i}`,
+        fields: {},
+        cells,
+        sourceRange: [r.start, r.end],
+        text: cells.join("\t"),
+        scopes: [],
+      });
+    } else if (rows)
+      scopes.push({
+        form: String(rows.rows),
+        at: `row=${i}`,
+        fields: {},
+        cells,
+        sourceRange: [r.start, r.end],
+        text: cells.join("\t"),
+        scopes: [],
+      });
   }
   return { scopes, names };
 }

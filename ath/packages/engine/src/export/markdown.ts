@@ -14,6 +14,7 @@ type J = Record<string, unknown>;
 export interface ProxyInput {
   hash: string;
   record: RecordDoc;
+  derived?: Scope[];
   vocab: Vocabulary;
   /** Divergences an `accept` ruling marks known: their scope addresses. */
   accepted: string[];
@@ -23,11 +24,15 @@ export interface ProxyInput {
   remainder: { units?: number; characters?: [number, number] };
 }
 
+function cellRow(cells: string[]) {
+  return `| ${cells.map((cell) => cell.replaceAll("\\", "\\\\").replaceAll("|", "\\|").replace(/\r?\n/g, "<br>")).join(" | ")} |`;
+}
+
 const bodyText = (s: { text?: unknown; cells?: unknown; tex?: unknown }): string =>
   typeof s.text === "string"
     ? s.text
     : Array.isArray(s.cells)
-      ? `| ${(s.cells as string[]).join(" | ")} |`
+      ? cellRow(s.cells as string[])
       : typeof s.tex === "string"
         ? `$$${s.tex}$$`
         : "";
@@ -37,7 +42,7 @@ export function render(template: string, s: Scope): string {
   return template.replace(/\{([a-z0-9_+-]+)\}/gi, (_, k: string) => {
     if (k === "level+1") return "#".repeat(Number(s.level ?? 0) + 1);
     if (k === "reading") return bodyText(s);
-    if (k === "cells") return Array.isArray(s.cells) ? `| ${(s.cells as string[]).join(" | ")} |` : "";
+    if (k === "cells") return Array.isArray(s.cells) ? cellRow(s.cells as string[]) : "";
     if (k === "tex") return typeof s.tex === "string" ? s.tex : "";
     const v = (s as J)[k];
     return v === undefined || v === null ? "" : typeof v === "string" ? v : JSON.stringify(v);
@@ -55,11 +60,13 @@ export function proxy(p: ProxyInput): string {
     );
   for (const a of p.accepted) out.push(`accepted: ${a}`);
   for (const c of p.chrome) out.push(`chrome: ${c.role ? `${c.role} ` : ""}${c.at} ${JSON.stringify(c.text)}`);
+  if (r.readings) out.push(`remainder: ${Object.keys(r.readings).length} readings outside scopes`);
   if (p.remainder.units !== undefined) out.push(`remainder: ${p.remainder.units} hint units outside every reading and chrome`);
   if (p.remainder.characters)
     out.push(`remainder: ${p.remainder.characters[0]} of ${p.remainder.characters[1]} characters outside every unit and chrome`);
   out.push("---", "");
-  if (r.scopes) {
+  const scopes = p.derived ?? r.scopes;
+  if (scopes) {
     const walk = (scopes: readonly Scope[], inherited: J[]) => {
       for (const s of scopes) {
         const rules = effectiveRules(p.vocab, s.form, inherited);
@@ -69,7 +76,7 @@ export function proxy(p: ProxyInput): string {
         if (s.scopes) walk(s.scopes, rules.conventions);
       }
     };
-    walk(r.scopes, []);
+    walk(scopes, []);
   } else
     for (const at of Object.keys(r.readings ?? {}).sort(compareAt)) {
       out.push(`<!-- at ${at} -->`);

@@ -32,6 +32,7 @@ export interface Target {
   surfaceOp: string | null;
   /** The surface an op yields at the scope: of the node the scope reads where its shape names one, else its span. */
   resolves?(): Promise<boolean>;
+  /** Return the exact surface at the anchor, including its column if present. */
   surface(op: string): Promise<string | null>;
 }
 
@@ -118,8 +119,7 @@ export async function bindEntry(e: EvidenceEntry, t: Target): Promise<{ entry: E
     if (!op) return { problem: `${t.hash} gives no surface at ${t.at}` };
     const s = await t.surface(op);
     if (s === null) return { problem: `${op} yields no surface at ${t.at}` };
-    if (!quoteIn(t.col !== undefined ? (s.split("\t")[t.col] ?? "") : s, e.quote, e.prefix, e.suffix))
-      return { problem: `the quote is not in the surface ${op} yields at ${t.at}` };
+    if (!quoteIn(s, e.quote, e.prefix, e.suffix)) return { problem: `the quote is not in the surface ${op} yields at ${t.at}` };
     return { entry: { ...e, binding: `derived:${op}` } };
   }
   return { problem: `${t.hash} is of a format with no reading and no surface: cite a region with \`observed\`` };

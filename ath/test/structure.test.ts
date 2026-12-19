@@ -1,9 +1,12 @@
 import { expect, test } from "bun:test";
 import { parseAddress } from "@ath/engine/address/address.ts";
+import { proxy } from "@ath/engine/export/markdown.ts";
+import { characterRemainder, renderedStructure } from "@ath/engine/export/structured.ts";
 import { selectParse } from "@ath/engine/select/select.ts";
 import { deriveSelect, deriveSheet } from "@ath/engine/structure/derive.ts";
 import { byDesignators } from "@ath/engine/structure/designate.ts";
 import { emptyVocabulary } from "@ath/engine/vocab/terms.ts";
+import { bytesSource } from "@ath/kit/fs.ts";
 
 const enc = (s: string) => new TextEncoder().encode(s);
 const select = (selector: string, form: string, more: Record<string, unknown> = {}) => ({
@@ -121,4 +124,42 @@ test("thousands of repeated child selectors attach to the nearest enclosing unit
   expect(
     t.every((node, i) => node.fields.name === undefined && node.scopes.length === 1 && node.scopes[0]!.fields.name === String(i)),
   ).toBe(true);
+});
+
+test("character coverage counts the union of source ranges, not byte lengths or equal strings elsewhere", () => {
+  const text = "é🪶e\u0301\r\né🪶e\u0301\r\n   ";
+  const bytes = enc(text);
+  const source = bytesSource(bytes);
+  const length = enc("é🪶e\u0301\r\n").length;
+  const scope = { form: "line", at: `bytes=0,${length}`, fields: {}, text: "é🪶é", scopes: [] };
+  expect(characterRemainder(source, "utf-8", [scope, scope], [{ at: "bytes=2,6" }])).toEqual([9, 15]);
+  expect(characterRemainder(source, "utf-8", [scope], [{ at: `bytes=${length},${length * 2}` }])).toEqual([3, 15]);
+  const bom = bytesSource(enc("\ufeff👩‍🔧"));
+  expect(characterRemainder(bom, "utf-8", [], [])).toEqual([3, 3]);
+  const unicode = bytesSource(Buffer.from("\ufeffa🪶b", "utf16le"));
+  expect(characterRemainder(unicode, "utf-16le", [], [{ at: "bytes=4,8" }])).toEqual([2, 3]);
+  const split = bytesSource(enc(`é${"x".repeat(1024 * 1024 - 3)}🪶`));
+  expect(characterRemainder(split, "utf-8", [], [])).toEqual([1048575, 1048575]);
+});
+
+test("the structured Markdown proxy uses physical sheet extents, without splitting quoted newlines or embedded pipes", () => {
+  const v = emptyVocabulary();
+  v.forms.set("header", [{ pred: "reads", val: "cells" }]);
+  v.shapes.set("sheet", [{ pred: "columns", val: { header: 1, form: "header" } }]);
+  const bytes = enc('uncovered,🪶\r\n"a|b","c\nd"\r\n');
+  const { scopes } = deriveSheet(v, "sheet", bytes, "text/csv");
+  const characters = characterRemainder(bytesSource(bytes), "utf-8", scopes, []);
+  expect(characters).toEqual([[..."uncovered,🪶\r\n"].length, [...new TextDecoder().decode(bytes)].length]);
+  const markdown = proxy({
+    hash: "a".repeat(64),
+    record: {},
+    derived: renderedStructure(v, scopes, []),
+    vocab: v,
+    accepted: [],
+    chrome: [],
+    remainder: { characters },
+  });
+  expect(markdown).toContain("<!-- at row=1 -->");
+  expect(markdown).toContain("| a\\|b | c<br>d |");
+  expect(markdown).not.toContain("uncovered");
 });

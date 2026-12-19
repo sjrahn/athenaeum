@@ -666,3 +666,46 @@ describe("owner selections stay local to their subject", () => {
     expect(await queue(w)).toEqual([]);
   });
 });
+
+test("a quoted tab remains in its TSV cell. Lookup and binding agree on the MIME argument", async () => {
+  const w = await world();
+  const f = join(w.work, "harbour.tsv");
+  writeFileSync(f, 'port\tvessel\n"Pier\tTwo"\tLantern\n');
+  const ingest = await w.run(["ingest", f]);
+  expect(ingest.code, ingest.stdout).toBe(0);
+  const hash = data<{ results: { hash: string }[] }>(ingest).results[0]!.hash;
+  const anchor = `ath://${hash}?row=1&col=1`;
+  const lookup = await w.run(["resolve", anchor]);
+  expect(lookup.code, lookup.stdout).toBe(0);
+  expect(data<{ surface: string }>(lookup).surface).toBe("Lantern");
+  const good = await w.claim("boat-lantern", [
+    { pred: "is", val: "vessel" },
+    { pred: "display-name", val: "Lantern", ev: [ev(anchor, "Lantern")] },
+  ]);
+  expect(good.code, good.stdout).toBe(0);
+  const file = join(w.root, data<{ record: string }>(good).record);
+  expect(readFileSync(file, "utf8")).toContain("derived:csv.parse@1 tab");
+  const wrong = await w.claim("boat-shadow", [
+    { pred: "is", val: "vessel" },
+    { pred: "display-name", val: "Two", ev: [ev(anchor, "Two")] },
+  ]);
+  expect(wrong.code, wrong.stdout).toBe(73);
+  const claims = data<{ claims: { entity: string; pred: string; status: string }[] }>(await w.run(["verify"])).claims;
+  expect(status(claims, "boat-lantern", "display-name")).toEqual(["provisional"]);
+});
+test("newline-delimited JSON selects the lines argument at both lookup and signing", async () => {
+  const w = await world();
+  const f = join(w.work, "list.jsonl");
+  writeFileSync(f, '{"name":"Lantern"}\n{"name":"Fin"}\n');
+  const hash = data<{ results: { hash: string }[] }>(await w.run(["ingest", f])).results[0]!.hash;
+  const anchor = `ath://${hash}`;
+  const lookup = await w.run(["resolve", anchor]);
+  expect(lookup.code, lookup.stdout).toBe(0);
+  expect(data<{ surface: string }>(lookup).surface).toBe("Lantern\nFin");
+  const signed = await w.claim("boat-fin", [
+    { pred: "is", val: "vessel" },
+    { pred: "display-name", val: "Fin", ev: [ev(anchor, "Fin")] },
+  ]);
+  expect(signed.code, signed.stdout).toBe(0);
+  expect(readFileSync(join(w.root, data<{ record: string }>(signed).record), "utf8")).toContain("derived:json.text@1 lines");
+});

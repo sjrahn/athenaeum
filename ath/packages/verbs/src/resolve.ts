@@ -21,7 +21,7 @@ import { resolver } from "./artifacts.ts";
 import { custodyIndex, instanceOf } from "./context.ts";
 import { renderInfo, renderMedia } from "./media-render.ts";
 import { viewTree } from "./tree.ts";
-import { viewer } from "./view.ts";
+import { structuredSurface, viewer } from "./view.ts";
 
 const contract = defineContract({
   key: "resolve",
@@ -145,6 +145,7 @@ export const resolveCommand = defineCommand({
       const cell = column ? reading?.cells?.[Number(column[1])] : undefined;
       if (column && cell === undefined) throw new AthError("NOT_FOUND", "no such cell in this reading");
       let surface: string | null = null;
+      let scopeInfo = scope ? { form: scope.form, fields: fieldsOf(scope) } : null;
       const ceiling = Math.min(oneBuffer.most, 8 * 1024 * 1024);
       if (format?.class === "structured" && format.ops[0]) {
         // An explicit file export must not also buffer a large artifact as a CLI string.
@@ -162,7 +163,16 @@ export const resolveCommand = defineCommand({
             })
             .join("\n");
         } else if (!a.out || got.source.size <= ceiling) {
-          surface = await surfaceAt(new Parses(readAll(got.source)), format.ops[0], address.regions);
+          const bytes = readAll(got.source);
+          const vw = viewer(inst, (h) => (h === hash ? Promise.resolve({ bytes, trace: got.trace }) : resolve(h)), {
+            hash,
+            intrinsics: intr,
+          });
+          const view = await vw.view(hash);
+          const base = at.replace(/&col=\d+$/, "");
+          const { node, op, readsAt } = structuredSurface(vw, view, base);
+          if (node) scopeInfo = { form: node.form, fields: node.fields };
+          if (op) surface = await surfaceAt(new Parses(bytes), op, readsAt ? parseAddress(readsAt).regions : address.regions);
         }
       }
       const data: z.input<typeof contract.data> = {
@@ -173,7 +183,7 @@ export const resolveCommand = defineCommand({
         bytes: got.source.size,
         reading: reading as Record<string, unknown> | null,
         ...(cell !== undefined ? { cell } : {}),
-        scope: scope ? { form: scope.form, fields: fieldsOf(scope) } : null,
+        scope: scopeInfo,
         surface,
       };
       if (a.trace) data.route = traceLines(got.trace);

@@ -2,16 +2,19 @@
 // classification (§11.5), and its tree — derived from the parse through the shape on a structured artifact (§11.7),
 // stored on a rendered one (§8.4), proposed from the shape and the hints on a rendered one that has none (§11.7.5) —
 // and its chrome by the declared rules (§8.4.6).
+
 import type { Resolved } from "@ath/custody";
+import { canonicalAt } from "@ath/engine/address/address.ts";
 import { type Format, formatOf, intrinsicsOf } from "@ath/engine/formats/index.ts";
 import { allPages } from "@ath/engine/formats/pdf/words.ts";
 import { sniffMime } from "@ath/engine/formats/sniff.ts";
 import { type ContainerRef, containersIndex, type Instance, recordView } from "@ath/engine/instance/instance.ts";
 import type { RecordDoc, Scope } from "@ath/engine/record/document.ts";
 import { selectParse } from "@ath/engine/select/select.ts";
-import { type ChromeRun, chromeOf, type DScope, deriveTree } from "@ath/engine/structure/derive.ts";
+import { type ChromeRun, chromeOf, type DScope, deriveTree, positional } from "@ath/engine/structure/derive.ts";
 import { type Classification, classify } from "@ath/engine/vocab/classify.ts";
 import { all, type LoadedVocabulary, loadVocabulary, refinesChain } from "@ath/engine/vocab/load.ts";
+import { effectiveRules } from "@ath/engine/vocab/rules.ts";
 
 type J = Record<string, unknown>;
 
@@ -35,10 +38,12 @@ export interface Viewer {
   shapeOf(hash: string): Promise<string | null>;
 }
 
-export function viewer(inst: Instance, resolve: (h: string) => Promise<Resolved>): Viewer {
+export function viewer(inst: Instance, resolve: (h: string) => Promise<Resolved>, projection?: { hash: string; intrinsics: J }): Viewer {
   const vocab = loadVocabulary(inst);
   const v = vocab.vocab;
-  const containers = containersIndex(inst);
+  // Fully addressed reads already have a projection. A global route lookup is
+  // needed only if a matching shape actually consults the containing artifact.
+  const containers = () => containersIndex(inst);
   const bytesMemo = new Map<string, Promise<Uint8Array | null>>();
   const bytes = (h: string) => {
     let p = bytesMemo.get(h);
@@ -61,11 +66,12 @@ export function viewer(inst: Instance, resolve: (h: string) => Promise<Resolved>
     let p = intrinsicsMemo.get(h);
     if (!p) {
       p = (async () => {
+        if (projection?.hash === h) return projection.intrinsics;
         const r = recordView(inst, h)?.record.intrinsics;
         if (r) return r;
         const b = await bytes(h);
         if (!b) return { mime: "application/octet-stream" };
-        return (await intrinsicsOf(b, sniffMime(b, containers.get(h)?.[0]?.path.split("/").pop()))).value;
+        return (await intrinsicsOf(b, sniffMime(b, containers().get(h)?.[0]?.path.split("/").pop()))).value;
       })();
       intrinsicsMemo.clear();
       intrinsicsMemo.set(h, p);
@@ -84,7 +90,9 @@ export function viewer(inst: Instance, resolve: (h: string) => Promise<Resolved>
             mime: String(intr.mime),
             intrinsics: intr,
             origins: rec?.origins ?? [],
-            within: containers.get(h) ?? [],
+            get within() {
+              return containers().get(h) ?? [];
+            },
             bytes: () => bytes(h),
             shapeOf: async (c) => (await classOf(c)).shape,
           },
@@ -97,7 +105,9 @@ export function viewer(inst: Instance, resolve: (h: string) => Promise<Resolved>
   };
   return {
     vocab,
-    containers,
+    get containers() {
+      return containers();
+    },
     shapeOf: async (h) => (await classOf(h)).shape,
     async view(hash) {
       const rv = recordView(inst, hash);
@@ -126,5 +136,33 @@ export function viewer(inst: Instance, resolve: (h: string) => Promise<Resolved>
         chrome = chromeOf(rules, parse, mime === "application/pdf" && rules.some((r) => r.repeats) ? await allPages(b) : null);
       return { hash, record, holder: rv?.holder ?? null, intrinsics, mime, format, shape, tree, chrome };
     },
+  };
+}
+
+/** The MIME selects the default argument. Explicit bindings keep their pinned operation. */
+export function surfaceDefault(format: Format, mime: string): string | null {
+  if (format.class !== "structured") return null;
+  const op = format.ops[0];
+  if (!op) return null;
+  if (mime === "text/tab-separated-values") return `${op} tab`;
+  if (mime === "application/x-ndjson") return `${op} lines`;
+  return op;
+}
+
+/** Resolution and evidence must see the same selected node under a structured scope. */
+export function structuredSurface(v: Viewer, view: View, at: string) {
+  let node: DScope | undefined;
+  if (view.tree.kind === "derived") {
+    for (const { scope } of positional(view.tree.scopes as DScope[])) {
+      if (canonicalAt(scope.at) === at) {
+        node = scope;
+        break;
+      }
+    }
+  }
+  return {
+    node,
+    readsAt: node?.reads?.at ?? null,
+    op: (node ? effectiveRules(v.vocab.vocab, node.form, [], view.shape.shape).surface : null) ?? surfaceDefault(view.format, view.mime),
   };
 }

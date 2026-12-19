@@ -16,14 +16,12 @@ import { type Statuses, statuses } from "@ath/engine/graph/status.ts";
 import { entityNames, holdings, type Instance, recordView } from "@ath/engine/instance/instance.ts";
 import { passOf } from "@ath/engine/pass/coverage.ts";
 import { readingAt, scopeAt } from "@ath/engine/record/tree.ts";
-import { type DScope, positional } from "@ath/engine/structure/derive.ts";
 import { one } from "@ath/engine/vocab/load.ts";
-import { effectiveRules } from "@ath/engine/vocab/rules.ts";
 import { pin } from "@ath/engine/vocab/terms.ts";
 import type { KitCtx } from "@ath/kit/types.ts";
 import { resolver } from "./artifacts.ts";
 import { custodyIndex } from "./context.ts";
-import { viewer } from "./view.ts";
+import { structuredSurface, surfaceDefault, viewer } from "./view.ts";
 
 export interface Graph {
   inst: Instance;
@@ -124,6 +122,7 @@ async function graphWithIndex(ctx: KitCtx, inst: Instance, index: ReturnType<typ
         }
       }
     }
+    const surfaceRegions = regions;
     // a cell names the M-th cell of the row read at the rest of the address
     let col: number | undefined;
     const last = regions.at(-1)!;
@@ -147,8 +146,8 @@ async function graphWithIndex(ctx: KitCtx, inst: Instance, index: ReturnType<typ
         reading: null,
         fields: null,
         intrinsics: { mime, bytes: b.length },
-        surfaceOp: f.class === "structured" ? (f.ops[0] ?? null) : null,
-        surface: (op) => surfaceAt(parses, op, regions),
+        surfaceOp: surfaceDefault(f, mime),
+        surface: (op) => surfaceAt(parses, op, surfaceRegions),
       } satisfies Target;
     }
     const view = await vw.view(hash);
@@ -158,27 +157,12 @@ async function graphWithIndex(ctx: KitCtx, inst: Instance, index: ReturnType<typ
     }
     const rec = view.record;
     const kind = view.format.class ?? "unregistered";
-    let fields: Record<string, unknown> | null = null;
-    let readsAt: string | null = null;
-    let forms: string[] = [];
-    if (view.tree.kind === "derived") {
-      for (const { scope } of positional(view.tree.scopes as DScope[]))
-        if (canonicalAt(scope.at) === at) {
-          fields = scope.fields;
-          readsAt = scope.reads?.at ?? null;
-          forms = [scope.form].flat();
-        }
-    } else if (rec) {
+    const { node, readsAt, op: surfaceOp } = structuredSurface(vw, view, at);
+    let fields: Record<string, unknown> | null = node?.fields ?? null;
+    if (!node && rec) {
       const s = scopeAt(rec, at);
-      if (s) {
-        fields = Object.fromEntries(Object.entries(s).filter(([k]) => !["form", "at", "scopes", "text", "cells", "tex"].includes(k)));
-        forms = [s.form].flat();
-      }
+      if (s) fields = Object.fromEntries(Object.entries(s).filter(([k]) => !["form", "at", "scopes", "text", "cells", "tex"].includes(k)));
     }
-    const surfaceOp =
-      kind === "structured"
-        ? ((forms.length ? effectiveRules(v, forms, [], view.shape.shape).surface : null) ?? view.format.ops[0] ?? null)
-        : null;
     return {
       hash,
       at,
@@ -192,7 +176,7 @@ async function graphWithIndex(ctx: KitCtx, inst: Instance, index: ReturnType<typ
       surfaceOp,
       surface: async (op) => {
         const b = await bytesOf(hash);
-        return b ? surfaceAt(new Parses(b), op, readsAt ? parseAddress(readsAt).regions : regions) : null;
+        return b ? surfaceAt(new Parses(b), op, readsAt ? parseAddress(readsAt).regions : surfaceRegions) : null;
       },
     } satisfies Target;
   };
