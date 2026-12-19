@@ -5,14 +5,13 @@ import { defineContract, z } from "@ath/contracts";
 import { demandKey } from "@ath/engine/graph/demand.ts";
 import { isEntityName } from "@ath/engine/graph/entity.ts";
 import { nextRulingId, ownRulings, type Ruling, type RulingPred, rulingProblem, writeRulings } from "@ath/engine/graph/rulings.ts";
-import { chain, containersIndex, holdings, recordView, resolvePrefix } from "@ath/engine/instance/instance.ts";
-import { scopesOf } from "@ath/engine/record/tree.ts";
-import { refinesChain } from "@ath/engine/vocab/load.ts";
+import { chain, containersIndex, holdings, resolvePrefix } from "@ath/engine/instance/instance.ts";
 import { defineCommand } from "@ath/kit/define.ts";
 import { AthError } from "@ath/kit/errors.ts";
 import type { KitCtx } from "@ath/kit/types.ts";
 import { custodyIndex, instanceOf } from "./context.ts";
 import { openGraph } from "./graph.ts";
+import { matchText, relevanceSchema } from "./relevance.ts";
 
 const target = (ctx: KitCtx, on: string): string => {
   // a hash prefix at the terminal stands for the full hash, which is what is stored (§7.1.3)
@@ -48,10 +47,10 @@ const ruleVerb = (pred: RulingPred) =>
           : pred === "accept"
             ? "mark a finding known: a reading-check divergence by scope and revision (--rev), or a check finding (--finding)"
             : pred === "seek"
-              ? "demand a selection (--kind, --form, --origin, --entity), optionally its owed properties (--owes), and make it relevant"
+              ? "demand a selection (--kind, --form, --origin, --entity), optionally its owed properties or reading aspects (--owes), and make it relevant"
               : pred === "defer"
-                ? "order demand after everything not deferred: an item (its key or subject) or a selection (--kind)"
-                : "remove demand: an item (its key or subject, --demand its kind) or a selection (--kind)",
+                ? "order demand after everything not deferred: an item (its key or subject) or a selection (--kind, --entity, --origin, --form)"
+                : "remove demand: an item (its key or subject, --demand its kind) or a selection (--kind, --entity, --origin, --form)",
       tier: "admin",
       mutating: true,
       locks: ["repository"],
@@ -169,6 +168,7 @@ export const rulingsCommand = defineCommand({
       const rulings = g.rulings.map((r) => {
         let affects: string[] = [];
         if (r.pred === "seek") affects = g.demand.filter((d) => d.ruling === r.id).map(demandKey);
+        else if (r.pred === "decline") affects = g.declined.get(r.id) ?? [];
         else if (r.pred === "defer") affects = g.demand.filter((d) => d.deferred === r.id).map(demandKey);
         else if (r.pred === "distrust") {
           const on = String(r.val.on);
@@ -202,50 +202,21 @@ export const relevantCommand = defineCommand({
     key: "relevant",
     args: z.object({ subject: z.string().optional() }),
     argv: { positionals: [{ name: "subject" }] },
-    data: z.object({ relevant: z.array(z.object({ ruling: z.string(), subject: z.string(), why: z.string() })) }),
+    data: z.object({ relevant: z.array(relevanceSchema) }),
   }),
   async run(ctx, a) {
     const inst = instanceOf(ctx);
     const g = await openGraph(ctx, inst);
     try {
-      const v = g.viewer.vocab.vocab;
-      const out: { ruling: string; subject: string; why: string }[] = [];
-      const seeks = g.rulings.filter((r) => r.pred === "seek");
-      const kindsOf = (e: string) =>
-        (g.entities.get(e) ?? []).filter((h) => h.line.pred === "is").flatMap((h) => refinesChain(v, "kinds", String(h.line.val)));
       const subjects = a.subject
         ? [isEntityName(a.subject) ? a.subject : resolvePrefix(a.subject, holdings(inst).keys())]
-        : [...g.entities.keys(), ...holdings(inst).keys()];
-      for (const r of seeks) {
-        const sel = r.val.select as Record<string, string>;
-        for (const s of subjects) {
-          if (isEntityName(s)) {
-            if (sel.kind && kindsOf(s).includes(sel.kind)) out.push({ ruling: r.id, subject: s, why: `is a ${sel.kind}` });
-            if (sel.entity === `ath://${s}`) out.push({ ruling: r.id, subject: s, why: "is the entity it seeks" });
-            continue;
-          }
-          const rec = recordView(inst, s)?.record;
-          if (sel.origin && rec?.origins?.some((o) => (o.producer as { tool?: string } | undefined)?.tool === sel.origin))
-            out.push({ ruling: r.id, subject: s, why: `came from ${sel.origin}` });
-          if (
-            sel.form &&
-            [...scopesOf(rec?.scopes)].some(({ scope }) => [scope.form].flat().some((f) => refinesChain(v, "forms", f).includes(sel.form!)))
-          )
-            out.push({ ruling: r.id, subject: s, why: `has a ${sel.form}` });
-          if (sel.kind)
-            for (const c of g.statuses.claims)
-              if (kindsOf(c.entity).includes(sel.kind) && c.entries.some((e) => e.entry.anchor.includes(s))) {
-                out.push({ ruling: r.id, subject: s, why: `evidences ${c.entity}, a ${sel.kind}` });
-                break;
-              }
-        }
-      }
-      return { data: { relevant: out } };
+        : [...g.entities.keys(), ...g.selections.records.keys()].sort();
+      return { data: { relevant: subjects.flatMap((s) => g.selections.relevant(s, g.rulings)) } };
     } finally {
       g.close();
     }
   },
   text: (d, io) => {
-    for (const r of d.relevant) io.out(`${r.ruling.padEnd(4)} ${r.subject}  ${r.why}\n`);
+    for (const r of d.relevant) io.out(matchText(r));
   },
 });

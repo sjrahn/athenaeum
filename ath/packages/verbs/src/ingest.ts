@@ -24,6 +24,7 @@ import { fileSource, oneBuffer, readHead } from "@ath/kit/fs.ts";
 import { blake3File, blake3Hex } from "@ath/kit/hash.ts";
 import { fileTestimony, observationOf } from "@ath/scanner/testimony.ts";
 import { custodyIndex, instanceOf } from "./context.ts";
+import { matchText, recordRelevance, relevanceSchema } from "./relevance.ts";
 import { openSites, testimonyLabels } from "./sites.ts";
 
 const result = z.object({
@@ -36,6 +37,7 @@ const result = z.object({
   placed: z.enum(["copy", "reflink", "hardlink"]).optional(),
   testimony: z.array(z.object({ hash: z.string(), name: z.string() })).optional(),
   problems: z.array(z.string()).optional(),
+  relevant: z.array(relevanceSchema).optional(),
 });
 
 const contract = defineContract({
@@ -72,6 +74,7 @@ export const ingestCommand = defineCommand({
   contract,
   async run(ctx, a) {
     const inst = instanceOf(ctx);
+    const relevance = recordRelevance(inst);
     const index = custodyIndex(ctx);
     const sites = openSites(ctx, inst, index);
     const { store } = sites;
@@ -254,6 +257,10 @@ export const ingestCommand = defineCommand({
         const origins = [...(rec.origins ?? [])];
         for (const t of admitted) if (!origins.some((o) => isOriginOf(o, t.doc))) origins.push(originOf(t.doc));
         if (origins.length) rec.origins = origins;
+        const relevant = relevance(
+          hash,
+          held && held.holder !== inst ? { ...held.record, origins: [...(held.record.origins ?? []), ...origins] } : rec,
+        );
         writeRecord(inst, hash, rec);
         results.push({
           file: shown,
@@ -262,6 +269,7 @@ export const ingestCommand = defineCommand({
           mime,
           record: relative(inst.root, recordPath(inst, hash)),
           receipt: receiptHash,
+          ...relevant,
           testimony: admitted.map((t) => ({ hash: t.hash, name: t.name })),
           ...(tree ? { placed } : {}),
         });
@@ -286,9 +294,11 @@ export const ingestCommand = defineCommand({
     }
   },
   text(d, io) {
-    for (const r of d.results)
+    for (const r of d.results) {
       io.out(
         `${r.status.padEnd(9)}  ${r.hash}  ${r.file}${r.record ? `  → ${r.record}` : ""}${r.placed && r.placed !== "copy" ? ` (${r.placed})` : ""}\n`,
       );
+      for (const hit of r.relevant ?? []) io.out(matchText(hit));
+    }
   },
 });

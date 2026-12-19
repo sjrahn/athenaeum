@@ -9,6 +9,7 @@ import { loadVocabulary } from "../vocab/load.ts";
 import { pin, type Vocabulary } from "../vocab/terms.ts";
 import type { DemandItem } from "./demand.ts";
 import type { Held } from "./entity.ts";
+import type { Selections } from "./relevance.ts";
 
 export async function reviewDemand(
   inst: Instance,
@@ -16,6 +17,7 @@ export async function reviewDemand(
   local: Vocabulary,
   entities: Map<string, Held[]>,
   distrust: ReadonlySet<string>,
+  selections?: Selections,
 ) {
   const items: DemandItem[] = [];
   for (const owner of chain(inst)) {
@@ -37,6 +39,7 @@ export async function reviewDemand(
     };
     for (const hash of ownRecords(owner)) {
       const r = ownRecord(owner, hash);
+      if (r) selections?.record(hash, r);
       if (!r?.passes) continue;
       for (const [id, regions] of answers(r)) {
         const p = r.passes[id]!;

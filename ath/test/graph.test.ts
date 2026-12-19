@@ -567,3 +567,102 @@ describe("entity file safety", () => {
     expect(check.code, check.stdout).toBe(0);
   });
 });
+
+describe("owner selections stay local to their subject", () => {
+  type Hit = { subject: string; ruling: string; scopes?: string[] };
+  type Work = { kind: string; subject: string; detail: string; ruling?: string; deferred?: string };
+  async function queue(w: Awaited<ReturnType<typeof world>>) {
+    const result = await w.run(["verify"]);
+    return data<{ demand: Work[] }>(result).demand;
+  }
+  test("an entity selection cannot defer or remove another entity's work even when both have the same kind", async () => {
+    const w = await world();
+    for (const n of ["house-a", "house-b"]) expect((await w.claim(n, [{ pred: "is", val: "residence" }])).code).toBe(0);
+    const start = await queue(w);
+    expect(start.length).toBe(4);
+    expect((await w.owner(["rule", "defer", "--entity", "house-a"])).code).toBe(0);
+    expect((await queue(w)).map((i) => [i.subject, i.deferred])).toEqual([
+      ["house-b", undefined],
+      ["house-b", undefined],
+      ["house-a", "r1"],
+      ["house-a", "r1"],
+    ]);
+    expect((await w.owner(["rule", "decline", "--entity", "house-b", "--demand", "search"])).code).toBe(0);
+    expect((await queue(w)).map((i) => i.subject)).toEqual(["house-a", "house-a"]);
+    const rules = data<{ rulings: { id: string; affects: string[] }[] }>(await w.run(["rulings"])).rulings;
+    expect(rules.find((r) => r.id === "r2")?.affects).toEqual(["search:house-b:address", "search:house-b:price"]);
+    for (const id of ["r2", "r1"]) expect((await w.owner(["rule", "revoke", id])).code).toBe(0);
+    expect(await queue(w)).toEqual(start);
+    expect((await w.owner(["rule", "decline", "--entity", "ath://bad/name"])).code).not.toBe(0);
+    expect((await w.owner(["rule", "decline", "--origin", "page-capture"])).code).toBe(0);
+    expect(await queue(w)).toEqual(start);
+  });
+
+  test("an origin matches at ingest and signing, a fulfilled reading disappears and relevance stays derived", async () => {
+    const w = await world();
+    expect((await w.owner(["rule", "seek", "--origin", "page-capture", "--owes", "text", "--owes", "text"])).code).toBe(0);
+    const ingest = await w.run(["ingest", join(w.work, "cottage-listing.html"), join(w.work, "sign.jpg")]);
+    expect(ingest.code, ingest.stdout).toBe(0);
+    const files = data<{ results: { relevant?: Hit[]; record: string }[] }>(ingest).results;
+    expect(files[0]!.relevant).toMatchObject([{ subject: LISTING, ruling: "r1" }]);
+    expect(files[1]!.relevant).toBeUndefined();
+    expect(await queue(w)).toEqual([{ kind: "seek", subject: LISTING, detail: "text", ruling: "r1" }]);
+    const fragment = "12 Quay Street, Port Ellen";
+    await w.run(["pass", "open", LISTING]);
+    await w.run(["pass", "stage", LISTING, "p1", "--at", ADDR, "--text", fragment]);
+    const signed = await w.run(["pass", "sign", LISTING, "p1"], B);
+    expect(signed.code, signed.stdout).toBe(0);
+    expect(data<{ relevant: Hit[] }>(signed).relevant).toEqual(files[0]!.relevant!);
+    expect(await queue(w)).toEqual([]);
+    const p = join(w.root, files[0]!.record);
+    const bytes = readFileSync(p, "utf8");
+    expect(bytes).not.toMatch(/relevan|ruling|deferred/);
+    expect((await w.owner(["rule", "seek", "--kind", "residence", "--entity", "house-a", "--owes", "address"])).code).toBe(0);
+    const entity = await w.claim("house-a", [
+      { pred: "is", val: "residence" },
+      { pred: "address", val: fragment, ev: [ev(`ath://${LISTING}?${ADDR}`, fragment)] },
+    ]);
+    expect(entity.code, entity.stdout).toBe(0);
+    expect(data<{ relevant: Hit[] }>(entity).relevant).toMatchObject([{ subject: "house-a", ruling: "r2" }]);
+    expect((await queue(w)).filter((i) => i.kind === "seek")).toEqual([]);
+    const hits = async () => data<{ relevant: Hit[] }>(await w.run(["relevant", LISTING])).relevant.map((h) => h.ruling);
+    expect(await hits()).toEqual(["r1", "r2"]);
+    await w.owner(["rule", "revoke", "r1"]);
+    expect(await hits()).toEqual(["r2"]);
+    expect(readFileSync(p, "utf8")).toBe(bytes);
+  });
+
+  test("a form selection identifies the matching nested scope at signing and does not silence other artifacts", async () => {
+    const w = await world();
+    await w.vocab("forms", "cover-page", { pred: "reads", val: "none" });
+    await w.vocab("forms", "heading", { pred: "reads", val: "text" }, { pred: "field", val: { name: "level", type: "int" } });
+    expect((await w.owner(["rule", "seek", "--form", "heading", "--owes", "text"])).code).toBe(0);
+    expect((await w.owner(["rule", "seek", "--origin", "page-capture", "--owes", "text"])).code).toBe(0);
+    const at = "page=1&bbox=0.1435,0.5031,0.6121,0.0975";
+    const f = join(w.work, "tree.yaml");
+    writeFileSync(
+      f,
+      Bun.YAML.stringify({
+        scopes: [
+          {
+            form: "cover-page",
+            at: "page=1",
+            scopes: [
+              { form: "heading", at, level: 0, text: "Procedure to estimate heat loss from insulated pipework over a reporting period" },
+            ],
+          },
+        ],
+        attests: ["structure"],
+      }),
+    );
+    await w.run(["pass", "open", PROC]);
+    await w.run(["pass", "stage", PROC, "p1", "--file", f]);
+    const sig = await w.run(["pass", "sign", PROC, "p1"], B);
+    expect(sig.code, sig.stdout).toBe(0);
+    expect(data<{ relevant: Hit[] }>(sig).relevant).toMatchObject([{ ruling: "r1", subject: PROC, scopes: [at] }]);
+    expect((await w.owner(["rule", "decline", "--form", "heading"])).code).toBe(0);
+    expect(await queue(w)).toMatchObject([{ ruling: "r2", subject: LISTING }]);
+    expect((await w.owner(["rule", "decline", "--origin", "page-capture"])).code).toBe(0);
+    expect(await queue(w)).toEqual([]);
+  });
+});

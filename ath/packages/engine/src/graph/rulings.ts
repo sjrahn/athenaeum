@@ -7,8 +7,10 @@
 import { existsSync, readFileSync } from "node:fs";
 import { join } from "node:path";
 import { byCodePoint, canonicalLine, type JsonObject, parseLines } from "@ath/kit/canonical.ts";
+import { AthError } from "@ath/kit/errors.ts";
 import { writeAtomic } from "@ath/kit/fs.ts";
 import { chain, type Instance } from "../instance/instance.ts";
+import { selectionOf } from "./relevance.ts";
 
 export type RulingPred = "distrust" | "accept" | "seek" | "defer" | "decline";
 export const RULINGS: readonly RulingPred[] = ["distrust", "accept", "seek", "defer", "decline"];
@@ -33,7 +35,12 @@ export function ownRulings(i: Instance): Ruling[] {
 export function rulingsOf(i: Instance): (Ruling & { instance: string })[] {
   const out: (Ruling & { instance: string })[] = [];
   for (const [k, x] of chain(i).entries())
-    for (const r of ownRulings(x)) if (k === 0 || r.pred === "distrust" || r.pred === "accept") out.push({ ...r, instance: x.config.name });
+    for (const r of ownRulings(x)) {
+      if (k !== 0 && r.pred !== "distrust" && r.pred !== "accept") continue;
+      const problem = rulingProblem(r);
+      if (problem) throw new AthError("CONFLICT", `${x.config.name}/rulings.jsonl ${r.id}: ${problem}`);
+      out.push({ ...r, instance: x.config.name });
+    }
   return out;
 }
 
@@ -43,8 +50,17 @@ export function rulingProblem(r: Ruling): string | null {
   if (!RULINGS.includes(r.pred)) return `${r.pred} is not a ruling`;
   if (r.by !== "owner") return "a ruling is by: owner";
   const v = r.val;
-  if (!v || typeof v !== "object") return "a ruling's value is a mapping";
+  if (!v || typeof v !== "object" || Array.isArray(v)) return "a ruling's value is a mapping";
   const on = v.on;
+  if (on !== undefined && (typeof on !== "string" || !on.trim())) return "on needs a non-empty target";
+  if (v.select !== undefined && !selectionOf(v.select)) return "a selection needs a non-empty kind, form, origin or ath://entity";
+  if (v.owes !== undefined && (!Array.isArray(v.owes) || v.owes.some((p) => typeof p !== "string" || !p.trim())))
+    return "owes names properties or reading aspects";
+  if (
+    v.demand !== undefined &&
+    (typeof v.demand !== "string" || !["reading", "re-bind", "merge", "search", "acquisition", "re-run", "seek"].includes(v.demand))
+  )
+    return "unknown kind of demand";
   switch (r.pred) {
     case "distrust":
       return typeof on === "string" && /^ath:\/\/[0-9a-z-]+([?#].+)?$/.test(on)
@@ -54,8 +70,12 @@ export function rulingProblem(r: Ruling): string | null {
       return typeof on === "string" && (typeof v.rev === "string" || typeof v.finding === "string")
         ? null
         : "accept names a finding: {on: ath://<hash>?<at>, rev} or {on, finding}";
-    case "seek":
-      return v.select && typeof v.select === "object" ? null : "seek names a selection: {select: {kind | form | origin | entity}, owes?}";
+    case "seek": {
+      const sel = selectionOf(v.select);
+      if (sel && (sel.origin || sel.form) && Array.isArray(v.owes) && v.owes.some((x) => !["text", "cells", "tex"].includes(String(x))))
+        return "an origin or form seeks a reading aspect: text, cells or tex";
+      return selectionOf(v.select) ? null : "seek names a selection: {select: {kind | form | origin | entity}, owes?}";
+    }
     case "defer":
     case "decline":
       return typeof on === "string" || (v.select && typeof v.select === "object")

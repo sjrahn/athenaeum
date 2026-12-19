@@ -9,6 +9,7 @@ import { type EntryState, entryState, type Locate, type Target } from "@ath/engi
 import { type DemandItem, demand } from "@ath/engine/graph/demand.ts";
 import { authorshipProblem, entityView, type Held, type Line, passIds } from "@ath/engine/graph/entity.ts";
 import { suggestMoves } from "@ath/engine/graph/move.ts";
+import { Selections } from "@ath/engine/graph/relevance.ts";
 import { reviewDemand } from "@ath/engine/graph/review.ts";
 import { distrusts, type Ruling, rulingsOf } from "@ath/engine/graph/rulings.ts";
 import { type Statuses, statuses } from "@ath/engine/graph/status.ts";
@@ -32,6 +33,8 @@ export interface Graph {
   states: Map<Line, EntryState[]>;
   statuses: Statuses;
   demand: DemandItem[];
+  selections: Selections;
+  declined: Map<string, string[]>;
   pins: { corpus: string; graph: string };
   viewer: ReturnType<typeof viewer>;
   close(): void;
@@ -266,10 +269,26 @@ async function graphWithIndex(ctx: KitCtx, inst: Instance, index: ReturnType<typ
     },
   );
   const pins = { corpus: await pin(v, "corpus"), graph: await pin(v, "graph") };
-  const reviews = await reviewDemand(inst, ctx.host, v, entities, d.passes);
+  const selections = new Selections(v, entities);
+  const needRecords = rulings.some((r) => r.val.select !== undefined);
+  const reviews = await reviewDemand(inst, ctx.host, v, entities, d.passes, needRecords ? selections : undefined);
   const owners = new Map<string, string>();
   for (const [h, x] of held) if (x !== inst) owners.set(h, x.config.name);
   for (const [name, lines] of entities) if (lines[0] && lines[0].instance !== inst.config.name) owners.set(name, lines[0].instance);
-  const dm = demand({ statuses: st, entities, vocab: v, reviews, rulings, owners });
-  return { inst, locate, entities, rulings, states, statuses: st, demand: dm, pins, viewer: vw, close: () => index.close() };
+  const declined = new Map<string, string[]>();
+  const dm = demand({ statuses: st, entities, vocab: v, reviews, rulings, owners, selections, declined });
+  return {
+    inst,
+    locate,
+    entities,
+    rulings,
+    states,
+    statuses: st,
+    demand: dm,
+    selections,
+    declined,
+    pins,
+    viewer: vw,
+    close: () => index.close(),
+  };
 }

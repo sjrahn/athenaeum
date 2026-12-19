@@ -37,6 +37,7 @@ import { resolver } from "./artifacts.ts";
 import { custodyIndex, instanceOf } from "./context.ts";
 import { entityFileHash, kindsOfEntity, nextEntityPass, signEntityLines, writeEntity } from "./entity-pass.ts";
 import { openGraph } from "./graph.ts";
+import { matchText, recordRelevance, relevanceSchema, reportMatches } from "./relevance.ts";
 import { viewer } from "./view.ts";
 
 const finding = z.object({ check: z.string(), level: z.string(), at: z.string().optional(), message: z.string() });
@@ -93,9 +94,12 @@ async function signEntity(ctx: KitCtx, inst: Instance, name: string, id: string)
       pred: "pass",
       val: { by: s.by, date: ctx.wall.date(), id, verify, vocab: s.vocab, ...(s.note ? { note: s.note } : {}) },
     };
+    g.selections.entity(name, lines);
+    const relevant = reportMatches(g.selections.relevant(name, g.rulings));
+    if ((await entityFileHash(inst, name)) !== s.against) throw new AthError("CONFLICT", "entity changed during verification");
     const path = writeEntity(inst, name, [...(ownEntity(inst, name) ?? []), pass, ...lines]);
     dropStaged(state, name, id);
-    return { data: { subject: name, id, record: path, over: null, findings: [], advisories: [] } };
+    return { data: { subject: name, id, record: path, over: null, findings: [], advisories: [], ...relevant } };
   } finally {
     g.close();
   }
@@ -371,6 +375,7 @@ export const passSign = defineCommand({
       over: z.array(z.string()).nullable(),
       findings: z.array(finding),
       advisories: z.array(z.record(z.string(), z.unknown())),
+      relevant: z.array(relevanceSchema).optional(),
     }),
   }),
   async run(ctx, a) {
@@ -406,6 +411,7 @@ export const passSign = defineCommand({
         view.format.class === "rendered"
           ? await readingCheck(record, view.format, new Parses(bytes), vw.vocab.vocab, accepted(rulingsOf(inst)), hash)
           : [];
+      const relevant = recordRelevance(inst)(hash, record);
       // A read of a large source can take long enough for an outside editor to change the file.
       if ((await fileHash(inst, hash)) !== s.against) throw new AthError("CONFLICT", "record changed during verification");
       const path = writeRecord(inst, hash, record);
@@ -417,6 +423,7 @@ export const passSign = defineCommand({
           record: path,
           over: record.passes![a.id]!.over ?? null,
           findings,
+          ...relevant,
           advisories: advisories.filter((x) => x.state !== "agrees") as never,
         },
       };
@@ -427,6 +434,7 @@ export const passSign = defineCommand({
   text(d, io) {
     io.out(`signed ${d.id} on ${d.subject} → ${d.record} · covers ${d.over ? d.over.join(" ") : "everything"}\n`);
     for (const f of d.findings) io.out(`${f.level.padEnd(8)} ${f.check}${f.at ? ` ${f.at}` : ""}: ${f.message}\n`);
+    for (const hit of d.relevant ?? []) io.out(matchText(hit));
     for (const x of d.advisories) io.out(`advisory ${x.at} ${x.aspect}: ${x.state}${x.detail ? ` — ${x.detail}` : ""}\n`);
   },
 });
