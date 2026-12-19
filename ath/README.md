@@ -38,6 +38,15 @@ under the host's private cache directory. Their deletion only makes the next loo
 For timed local output and the media integration tests, put FFmpeg and ffprobe on PATH.
 The build needs libx264, AAC and PCM s16le support. The CLI can inspect metadata without them.
 
+Run `bin/ath sweep --stale` to list older records before using `bin/ath sweep` to refresh them.
+Media reader version 2 and container reader version 4 include QuickTime recordings that
+begin with `wide` and `mdat`. The audio parser reads extended sound descriptions and
+AAC decoder settings. For interoperability, compare channel counts and sample rates
+with ffprobe. The corresponding FFmpeg reference implementations are the
+[MOV reader](https://ffmpeg.org/doxygen/trunk/mov_8c_source.html)
+and [MPEG-4 audio parser](https://ffmpeg.org/doxygen/trunk/mpeg4audio_8c_source.html).
+A stored audio track can still require a decoder that the local FFmpeg build lacks.
+
 ```sh
 bin/ath --json resolve 'ath://<full-hash>?path=1' --out samples.raw
 bin/ath --json resolve 'ath://<full-hash>?t=2,4' --out clip.mp4

@@ -30,7 +30,7 @@ describe("epub attest", () => {
       identifier: "00000000-0000-4000-8000-00000000c0de",
       isbn: "9780000000002",
       publisher: "Athenaeum Press",
-      op: "epub.intrinsics@3",
+      op: "epub.intrinsics@4",
       package: "OEBPS/content.opf",
       spine: ["OEBPS/text/toc.xhtml", "OEBPS/text/ch1.xhtml", "OEBPS/text/ch2.xhtml"],
     });

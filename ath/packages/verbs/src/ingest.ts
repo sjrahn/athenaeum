@@ -12,6 +12,7 @@ import { basename, dirname, join, relative, resolve, sep } from "node:path";
 import { defineContract, z } from "@ath/contracts";
 import { applies, type Labels, tagsMatch } from "@ath/custody";
 import { formatOf, intrinsicsOf, intrinsicsOfFile, type Projection } from "@ath/engine/formats/index.ts";
+import { indexedMovie } from "@ath/engine/formats/media/bmff.ts";
 import { sniffMime, zipKindFrom } from "@ath/engine/formats/sniff.ts";
 import { zipNames } from "@ath/engine/formats/zip/roster.ts";
 import { ownRecord, recordPath, recordView, writeRecord } from "@ath/engine/instance/instance.ts";
@@ -113,9 +114,7 @@ export const ingestCommand = defineCommand({
         const head = size > Math.min(32 * 1024 * 1024, oneBuffer.most) ? readHead(f, SNIFF_HEAD) : undefined;
         const sniffedHead = head ? sniffMime(head, name) : undefined;
         const byOffset =
-          sniffedHead &&
-          formatOf(sniffedHead).fromSource &&
-          (formatOf(sniffedHead).name !== "media" || (head && new TextDecoder().decode(head.subarray(4, 8)) === "ftyp"));
+          sniffedHead && formatOf(sniffedHead).fromSource && (formatOf(sniffedHead).name !== "media" || (head && indexedMovie(head)));
         const bytes = !byOffset && size <= oneBuffer.most ? new Uint8Array(readFileSync(f)) : null;
         const hash = bytes ? await blake3Hex(bytes) : (await blake3File(f)).blake3;
         const shown = relative(ctx.cwd, f) || f;

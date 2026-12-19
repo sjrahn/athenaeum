@@ -2,6 +2,7 @@
 // zip told apart by its entries, an ISO base media file by its brand, a message and a mailbox by their header lines,
 // JSON by parsing. Where no signature decides, the extension of the name it arrived under may name a text format;
 // what nothing names is application/octet-stream.
+import { quickTimeWide } from "./media/bmff.ts";
 import { readCentralDirectory } from "./zip/roster.ts";
 
 const text = (b: Uint8Array, n = 512): string => new TextDecoder("latin1").decode(b.subarray(0, n));
@@ -168,6 +169,7 @@ export function sniffMime(bytes: Uint8Array, name = ""): string {
       if (h264Type >= 1 && h264Type <= 23) return "video/h264";
     }
   }
+  if (quickTimeWide(b)) return "video/quicktime";
   if (b.length >= 12 && starts([0x66, 0x74, 0x79, 0x70], 4)) {
     const brand = text(b.subarray(8, 12), 4);
     return BRANDS[brand] ?? (ext === "m4a" ? "audio/mp4" : ext === "mov" ? "video/quicktime" : "video/mp4");

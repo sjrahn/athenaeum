@@ -20,6 +20,16 @@ export const u32 = (b: Uint8Array, p: number) => ((b[p]! << 24) | (b[p + 1]! << 
 export const u64 = (b: Uint8Array, p: number) => u32(b, p) * 2 ** 32 + u32(b, p + 4);
 export const str4 = fourcc;
 
+/** Some QuickTime cameras start with an eight-byte wide atom immediately before
+ * mdat. Require both box headers so a filename or a bare "wide" is insufficient. */
+export function quickTimeWide(head: Uint8Array): boolean {
+  if (head.length < 16 || u32(head, 0) !== 8 || fourcc(head, 4) !== "wide" || fourcc(head, 12) !== "mdat") return false;
+  const length = u32(head, 8);
+  return length === 1 || length >= 8;
+}
+
+export const indexedMovie = (head: Uint8Array): boolean => (head.length >= 12 && fourcc(head, 4) === "ftyp") || quickTimeWide(head);
+
 /** The boxes directly inside [from, to). */
 export function boxes(b: Uint8Array, from: number, to: number): Box[] {
   const out: Box[] = [];

@@ -99,7 +99,7 @@ describe("html", () => {
   test("intrinsics: the declared encoding, the title and the standard meta names; a capture banner is not the format's", async () => {
     const a = await intrinsicsOf(await read(join(FIX, "small.html")), "text/html");
     expect(a.value).toMatchObject({
-      op: "html.intrinsics@3",
+      op: "html.intrinsics@4",
       mime: "text/html",
       encoding: "utf-8",
       title: "Ünïcode · thread | Example Forum",

@@ -8,7 +8,8 @@ import { describe, expect, test } from "bun:test";
 import { readFileSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { crc32 } from "node:zlib";
-import { intrinsicsOf } from "@ath/engine/formats/index.ts";
+import { intrinsicsOf, intrinsicsOfFile } from "@ath/engine/formats/index.ts";
+import { sniffMime } from "@ath/engine/formats/sniff.ts";
 import { emitRecord, loadRecord } from "@ath/engine/record/document.ts";
 import { oneBuffer } from "@ath/kit/fs.ts";
 import { blake3Hex } from "@ath/kit/hash.ts";
@@ -154,7 +155,7 @@ describe("nested assets", () => {
     const [outerH, notesH] = await Promise.all([blake3Hex(outer), blake3Hex(new TextEncoder().encode("not an archive at all\n"))]);
     const at = (h: string) => join(root, "corpus/records", h.slice(0, 2), `${h}.yaml`);
     const good = readFileSync(at(outerH), "utf8");
-    writeFileSync(at(outerH), good.replace("zip.intrinsics@3", "zip.intrinsics@1"));
+    writeFileSync(at(outerH), good.replace("zip.intrinsics@4", "zip.intrinsics@1"));
     // a record that says a zip, of bytes that are none: its reader fails, sorted before the good one or after
     const doc = loadRecord(readFileSync(at(notesH), "utf8"));
     writeFileSync(at(notesH), emitRecord({ ...doc, intrinsics: { op: "zip.intrinsics@1", mime: "application/zip", bytes: 22 } }));
@@ -279,4 +280,56 @@ test("declared MIME types and attachment names find members without descriptive 
   expect((await find("image/png")).members).toEqual(picture.members);
   expect((await find("image/PNG")).members).toHaveLength(1);
   expect((await find("text/plain")).members.some((m) => m.uri === `ath://${letter}?path=1`)).toBe(true);
+});
+
+test("a QuickTime wide and mdat header without ftyp still identifies tracks by bytes at every depth", async () => {
+  const input = readFileSync(join(import.meta.dir, "../../testdata/synthetic/harbour-clip.mov"));
+  const old = Buffer.from(input);
+  const moov = old.indexOf("moov") - 4;
+  expect(old.subarray(24, 28).toString()).toBe("wide");
+  expect(old.subarray(32, 36).toString()).toBe("mdat");
+  // Replace the initial brand and pad the payload before its first sample. Offsets in
+  // the original sample tables still identify exactly the same byte ranges.
+  old.fill(0, 0, 36);
+  old.writeUInt32BE(8, 0);
+  old.write("wide", 4);
+  old.writeUInt32BE(moov - 8, 8);
+  old.write("mdat", 12);
+  expect(sniffMime(old.subarray(0, 16))).toBe("video/quicktime");
+  expect(sniffMime(old, "irrelevant.bin")).toBe("video/quicktime");
+  const fake = Buffer.from(old.subarray(0, 16));
+  fake.write("junk", 12);
+  expect(sniffMime(fake)).not.toBe("video/quicktime");
+  fake.write("mdat", 12);
+  fake.writeUInt32BE(2, 8);
+  expect(sniffMime(fake)).not.toBe("video/quicktime");
+  const expected = await intrinsicsOf(input, "video/quicktime");
+  const projected = await intrinsicsOf(old, "video/quicktime");
+  expect(projected.value.constituents).toEqual(expected.value.constituents);
+  expect(projected.value.duration).toEqual(expected.value.duration);
+  const outer = zip([["export/raw", old]]);
+  const home = scratch();
+  const file = join(home, "old.bin");
+  writeFileSync(file, old);
+  const root = join(home, "library");
+  const out = join(home, "selected");
+  const prior = oneBuffer.most;
+  oneBuffer.most = old.length - 1;
+  try {
+    const offset = await intrinsicsOfFile(file, old.length, "video/quicktime");
+    expect(offset?.value).toEqual(projected.value);
+    const nested = await intrinsicsOf(outer, "application/zip");
+    expect(expected.value.constituents).toEqual(nested.constituents[0]?.constituents);
+    const h = await blake3Hex(old);
+    expect((await ath(["instance", "init", root], { env })).code).toBe(0);
+    const run = (...args: string[]) => ath(["--json", ...args], { env, cwd: root });
+    const ingested = await run("ingest", file);
+    expect(ingested.code, ingested.stdout).toBe(0);
+    const track = expected.constituents.find((x) => x.intrinsics?.type === "video")!;
+    const got = await run("resolve", `ath://${h}?path=${track.path}`, "--out", out);
+    expect(got.code, got.stdout).toBe(0);
+    expect(await blake3Hex(readFileSync(out))).toBe(track.blake3);
+  } finally {
+    oneBuffer.most = prior;
+  }
 });

@@ -7,7 +7,8 @@ import { AthError } from "@ath/kit/errors.ts";
 import { type ByteSource, bytesSource, oneBuffer } from "@ath/kit/fs.ts";
 import { blake3Stream } from "@ath/kit/hash.ts";
 import type { Constituent, IntrinsicsResult, J } from "../format.ts";
-import { type Box, boxes, child, children, str4, top, u16, u32, u64, version } from "./bmff.ts";
+import { audioEntry } from "./audio-entry.ts";
+import { type Box, boxes, child, children, indexedMovie, str4, top, u16, u32, u64, version } from "./bmff.ts";
 
 const us = (x: number) => Math.round(x * 1e6) / 1e6;
 const gcd = (a: number, b: number): number => (b ? gcd(b, a % b) : a);
@@ -124,8 +125,7 @@ async function track(source: ByteSource, b: Uint8Array, trak: Box, index: number
       facts.frame_rate = deltas.size === 1 ? ratio(timescale, [...deltas][0]!) : ratio(samples * timescale, duration);
     }
   } else if (entry && handler === "soun") {
-    facts.channels = u16(b, entry.body + 16);
-    facts.sample_rate = u16(b, entry.body + 24);
+    Object.assign(facts, audioEntry(b, entry));
   }
   // the track's presentation duration (its header's, in the movie's timescale), which edit lists have already trimmed
   const tkhd = child(b, trak, "tkhd");
@@ -184,7 +184,7 @@ async function isoMedia(b: Uint8Array, source: ByteSource = bytesSource(b)): Pro
 
 /** Skip the payload boxes, load only the movie index and read the sample data at its original offsets. */
 export function movieIndex(src: ByteSource): Uint8Array | null | undefined {
-  if (src.size < 12 || str4(src.read(0, 8), 4) !== "ftyp") return null;
+  if (src.size < 12 || !indexedMovie(src.read(0, Math.min(src.size, 16)))) return null;
   let moov: Uint8Array | undefined;
   for (let pos = 0; pos + 8 <= src.size; ) {
     const header = src.read(pos, 8);
@@ -326,7 +326,7 @@ function ivf(b: Uint8Array): J {
 }
 
 export async function mediaIntrinsics(b: Uint8Array, mime: string): Promise<IntrinsicsResult> {
-  if (b.length >= 12 && str4(b, 4) === "ftyp") return isoMedia(b);
+  if (indexedMovie(b)) return isoMedia(b);
   switch (mime) {
     case "audio/mpeg":
       return { facts: mpegAudio(b) };

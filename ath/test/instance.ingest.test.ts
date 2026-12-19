@@ -273,7 +273,7 @@ describe("an extension over a base at its pin", () => {
     expect(own).toBe('receipts:\n  - {actor: reader-a, received: "2026-03-20T09:00:00Z", name: drive-folder.zip}\n');
     const view = json<{ document: string }>(await ath(["--json", "show", ZIP], { env, cwd: home }));
     expect(loadRecord(view.data.document).receipts).toHaveLength(2);
-    expect(loadRecord(view.data.document).intrinsics?.op).toBe("zip.intrinsics@3");
+    expect(loadRecord(view.data.document).intrinsics?.op).toBe("zip.intrinsics@4");
     const held = json<{ records: { instance: string }[] }>(await ath(["--json", "holdings"], { env, cwd: home }));
     expect(held.data.records[0]!.instance).toBe("reference");
     // repin is the owner's: it moves the pin to the base's HEAD
@@ -296,22 +296,22 @@ describe("check, reshard, sweep", () => {
     expect((await ath(["instance", "check"], { env, cwd: root })).code).toBe(0);
     const p = join(root, "corpus/records/da", `${ZIP}.yaml`);
     const good = readFileSync(p, "utf8");
-    writeFileSync(p, good.replace("zip.intrinsics@3", "zip.intrinsics@9"));
+    writeFileSync(p, good.replace("zip.intrinsics@4", "zip.intrinsics@9"));
     const bad = await ath(["--json", "instance", "check"], { env, cwd: root });
     expect(bad.code).toBe(78);
-    expect(json<never>(bad).error!.message).toContain("newer than this tool's zip.intrinsics@3");
+    expect(json<never>(bad).error!.message).toContain("newer than this tool's zip.intrinsics@4");
     // a projection an op of another format wrote is stale: sweep lists it, then rewrites it from the local store
     const doc = loadRecord(good);
     writeFileSync(p, emitRecord({ ...doc, intrinsics: { op: "bytes.intrinsics@1", mime: "application/zip", bytes: 13759 } }));
     const listed = json<{ stale: { done: boolean }[] }>(await ath(["--json", "sweep", "--stale"], { env, cwd: root }));
-    expect(listed.data.stale).toEqual([expect.objectContaining({ from: "bytes.intrinsics@1", to: "zip.intrinsics@3", done: false })]);
+    expect(listed.data.stale).toEqual([expect.objectContaining({ from: "bytes.intrinsics@1", to: "zip.intrinsics@4", done: false })]);
     const swept = json<{ stale: { done: boolean }[] }>(await ath(["--json", "sweep"], { env, cwd: root }));
     expect(swept.data.stale[0]!.done).toBe(true);
     expect(readFileSync(p, "utf8")).toBe(good);
     // a record an earlier version of the op wrote, before assets' own constituents were listed, is stale and swept
-    writeFileSync(p, good.replace("zip.intrinsics@3", "zip.intrinsics@1"));
+    writeFileSync(p, good.replace("zip.intrinsics@4", "zip.intrinsics@1"));
     const older = json<{ stale: { from: string; to: string; done: boolean }[] }>(await ath(["--json", "sweep"], { env, cwd: root }));
-    expect(older.data.stale).toEqual([expect.objectContaining({ from: "zip.intrinsics@1", to: "zip.intrinsics@3", done: true })]);
+    expect(older.data.stale).toEqual([expect.objectContaining({ from: "zip.intrinsics@1", to: "zip.intrinsics@4", done: true })]);
     expect(readFileSync(p, "utf8")).toBe(good);
     // reshard to one hex digit, then to none
     writeFileSync(join(root, "athenaeum.yaml"), readFileSync(join(root, "athenaeum.yaml"), "utf8").replace("records: 2", "records: 1"));
@@ -431,7 +431,7 @@ test("the container lookup survives deletion or damage and invalidates on edits,
   const part = "0".repeat(64);
   const record = (path: string) => ({
     intrinsics: {
-      op: "zip.intrinsics@3",
+      op: "zip.intrinsics@4",
       mime: "application/zip",
       bytes: 200,
       constituents: [{ path, blake3: child, kind: "asset", constituents: [{ kind: "part", path: "0", blake3: part }] }],
@@ -535,7 +535,7 @@ test("holding summaries follow replacements and cache loss, and a displayed pref
   const child = `01234567b${"0".repeat(55)}`;
   const record = (title: string) => ({
     intrinsics: {
-      op: "zip.intrinsics@3",
+      op: "zip.intrinsics@4",
       mime: "application/zip",
       bytes: 25,
       title,
