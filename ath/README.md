@@ -76,3 +76,8 @@ confirmed at a terminal and never runs under `--json`. Every instant is whole-se
 verb reports, never a receipt, a pass, a ruling or a removal.
 
 Gates: `bun run check` (tsc, biome, tests; run with `TMPDIR` off a small tmpfs); `bun run build && dist/ath whoami`.
+
+For a separate test of the handlers on a host that forbids listeners, run
+`bun test --preload ./test/in-process.ts`. This test-only transport delivers real Request
+and Response objects in memory, including errors, client forwarding and daemon recovery.
+It cannot check OS permissions or real listeners. Use `bun run check` to exercise both.
