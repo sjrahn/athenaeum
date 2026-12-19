@@ -7,6 +7,7 @@ import { describe, expect, test } from "bun:test";
 import { copyFileSync, readFileSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { loadRecord } from "@ath/engine/record/document.ts";
+import { oneBuffer } from "@ath/kit/fs.ts";
 import { ath, scratch, TESTDATA } from "./harness.ts";
 
 const SYN = join(TESTDATA, "synthetic");
@@ -255,4 +256,33 @@ describe("an extension", () => {
     expect(r.code).toBe(73);
     expect((r.json() as { error: { message: string } }).error.message).toContain("demand on the base");
   });
+});
+
+test("a verified source past the buffer limit still supports signing and export. An absent hint gives no coverage count", async () => {
+  const { run, root } = await setup();
+  for (const [subject, at, text] of [
+    [SIGN, "bbox=0.0667,0.1786,0.6022,0.1548", "RETURNS ONLY"],
+    [PROC, "page=1&bbox=0.1429,0.6906,0.0901,0.0087", "Version 02.1"],
+  ] as const) {
+    expect((await run(["pass", "open", subject])).code).toBe(0);
+    expect((await run(["pass", "stage", subject, "p1", "--at", at, "--text", text])).code).toBe(0);
+    const save = oneBuffer.most;
+    try {
+      oneBuffer.most = 16;
+      const result = await run(["pass", "sign", subject, "p1"], B);
+      expect(result.code, result.stdout).toBe(0);
+      expect(data<{ advisories: { state: string }[] }>(result).advisories).toMatchObject([{ state: "no hint" }]);
+      expect(data<{ unreadAvailable: boolean }>(await run(["readings", subject])).unreadAvailable).toBe(false);
+      const exported = await run(["export", "markdown", subject]);
+      expect(exported.code, exported.stdout).toBe(0);
+      const markdown = data<{ markdown: string }>(exported).markdown;
+      expect(markdown).toContain(text);
+      expect(markdown).not.toContain("0 hint units");
+      expect(record(root, subject).readings?.[at]?.text).toBe(text);
+    } finally {
+      oneBuffer.most = save;
+    }
+  }
+  const full = await run(["readings", PROC]);
+  expect(data<{ unreadAvailable: boolean }>(full).unreadAvailable).toBe(true);
 });

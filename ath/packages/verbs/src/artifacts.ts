@@ -16,13 +16,15 @@ import {
   type Site,
   type Tree,
 } from "@ath/custody";
-import { formatOf, intrinsicsOf } from "@ath/engine/formats/index.ts";
+import { type Format, formatOf, intrinsicsOf, Parses } from "@ath/engine/formats/index.ts";
 import { mboxMemberTo } from "@ath/engine/formats/mail/window.ts";
 import { type AudioSelection, bindRecogniser } from "@ath/engine/formats/media/hints.ts";
 import { sniffMime } from "@ath/engine/formats/sniff.ts";
 import { zipMemberTo } from "@ath/engine/formats/zip/roster.ts";
 import { containersIndex, type Instance, recordView } from "@ath/engine/instance/instance.ts";
+import { readingOp } from "@ath/engine/pass/reading-check.ts";
 import { AthError } from "@ath/kit/errors.ts";
+import { oneBuffer } from "@ath/kit/fs.ts";
 import { readAll } from "@ath/kit/source.ts";
 import type { KitCtx } from "@ath/kit/types.ts";
 import { renderMedia } from "./media-render.ts";
@@ -223,4 +225,16 @@ export function bindHost(ctx: KitCtx): void {
     if (!Array.isArray(out)) throw new AthError("EXTERNAL", "the recogniser printed no list of regions");
     return out;
   }, selectSpeech);
+}
+
+// Verify custody even for an image or movie which needs no text parser. Do not allocate
+// its entire byte string to sign it, or let an unavailable advisory stand in for a check.
+export async function verifiedReadingSource(res: Pick<ReturnType<typeof resolver>, "open">, hash: string, format: Format) {
+  const { source } = await res.open(hash);
+  try {
+    if (!readingOp(format) || source.size > oneBuffer.most) return null;
+    return new Parses(readAll(source));
+  } finally {
+    source.close();
+  }
 }

@@ -9,7 +9,6 @@ import { resolve as resolvePath } from "node:path";
 import { defineContract, z } from "@ath/contracts";
 import { canonicalAt, parseAddress, scopeAt } from "@ath/engine/address/address.ts";
 import { type Finding, recordChecks } from "@ath/engine/checks/record.ts";
-import { Parses } from "@ath/engine/formats/index.ts";
 import { pinChallenge } from "@ath/engine/graph/challenge.ts";
 import { entityView, isEntityName, ownEntity } from "@ath/engine/graph/entity.ts";
 import { accepted, rulingsOf } from "@ath/engine/graph/rulings.ts";
@@ -33,7 +32,7 @@ import { defineCommand } from "@ath/kit/define.ts";
 import { AthError } from "@ath/kit/errors.ts";
 import { blake3Hex } from "@ath/kit/hash.ts";
 import type { KitCtx } from "@ath/kit/types.ts";
-import { resolver } from "./artifacts.ts";
+import { resolver, verifiedReadingSource } from "./artifacts.ts";
 import { custodyIndex, instanceOf } from "./context.ts";
 import { entityFileHash, kindsOfEntity, nextEntityPass, signEntityLines, writeEntity } from "./entity-pass.ts";
 import { openGraph } from "./graph.ts";
@@ -406,10 +405,10 @@ export const passSign = defineCommand({
           `${a.id} is not signed:\n${blocking.map((f) => `  ${f.check}${f.at ? ` ${f.at}` : ""}: ${f.message}`).join("\n")}`,
           { findings },
         );
-      const { bytes } = await res.resolve(hash);
+      const parses = await verifiedReadingSource(res, hash, view.format);
       const advisories =
         view.format.class === "rendered"
-          ? await readingCheck(record, view.format, new Parses(bytes), vw.vocab.vocab, accepted(rulingsOf(inst)), hash)
+          ? await readingCheck(record, view.format, parses, vw.vocab.vocab, accepted(rulingsOf(inst)), hash)
           : [];
       const relevant = recordRelevance(inst)(hash, record);
       // A read of a large source can take long enough for an outside editor to change the file.
@@ -589,6 +588,7 @@ export const readingsCommand = defineCommand({
     data: z.object({
       subject: z.string(),
       advisories: z.array(z.record(z.string(), z.unknown())),
+      unreadAvailable: z.boolean(),
       unread: z.array(z.object({ text: z.string(), at: z.string() })),
     }),
   }),
@@ -602,7 +602,7 @@ export const readingsCommand = defineCommand({
       const view = await vw.view(hash);
       if (!view.record) throw new AthError("NOT_FOUND", `${hash} has no record`);
       if (view.format.class !== "rendered") throw new AthError("USAGE", `${view.mime} is not rendered: it holds no readings`);
-      const parses = new Parses((await res.resolve(hash)).bytes);
+      const parses = await verifiedReadingSource(res, hash, view.format);
       const advisories = await readingCheck(view.record, view.format, parses, vw.vocab.vocab, accepted(rulingsOf(inst)), hash);
       const unread = await unreadUnits(
         view.record,
@@ -610,13 +610,14 @@ export const readingsCommand = defineCommand({
         parses,
         view.chrome.map((c) => c.at),
       );
-      return { data: { subject: hash, advisories: advisories as never, unread } };
+      return { data: { subject: hash, advisories: advisories as never, unread: unread ?? [], unreadAvailable: unread !== null } };
     } finally {
       index.close();
     }
   },
   text(d, io) {
     for (const x of d.advisories) io.out(`${String(x.state).padEnd(9)} ${x.at} ${x.aspect}${x.detail ? ` — ${x.detail}` : ""}\n`);
+    if (!d.unreadAvailable) io.out("no whole-artifact hint for a coverage count\n");
     if (d.unread.length) io.out(`${d.unread.length} hint units outside every reading and chrome\n`);
   },
 });

@@ -23,6 +23,11 @@ export interface Advisory {
   hint?: string;
 }
 
+/** Direct media inspection is separate. Signing never runs a recognizer or extracts subtitles. */
+export function readingOp(format: Format) {
+  return format.class === "rendered" ? (format.ops.find((o) => !o.startsWith("audio.") && !o.startsWith("media.")) ?? null) : null;
+}
+
 /** Remove a leading or trailing designator's printed value from the hint's head or tail (§13.4.3). */
 function stripDesignators(hint: string, s: Scope | null, v: Vocabulary): { hint: string; labels: string[] } {
   if (!s) return { hint, labels: [] };
@@ -44,21 +49,22 @@ function stripDesignators(hint: string, s: Scope | null, v: Vocabulary): { hint:
 export async function readingCheck(
   r: RecordDoc,
   format: Format,
-  parses: Parses,
+  parses: Parses | null,
   v: Vocabulary,
   accepted: ReadonlySet<string> = new Set(),
   hash = "",
 ): Promise<Advisory[]> {
-  const op = format.ops.find((o) => !o.startsWith("audio.") && !o.startsWith("media.")) ?? null;
+  const op = readingOp(format);
   const out: Advisory[] = [];
   const one = async (at: string, body: Partial<Record<"text" | "cells" | "tex", unknown>>, scope: Scope | null, conventions: J[]) => {
-    const hint = op ? await hintAt(parses, op, parseAddress(at).regions) : null;
+    const regions = parseAddress(at).regions;
+    const hint = op && parses ? await hintAt(parses, op, regions).catch(() => null) : null;
     for (const aspect of ["text", "cells", "tex"] as const) {
       const b = body[aspect];
       if (b === undefined) continue;
       const rev = await short(b);
       if (!hint) {
-        out.push({ at, aspect, rev, state: "no hint" });
+        out.push({ at, aspect, rev, state: "no hint", ...(op && !parses ? { detail: "hint unavailable at this source size" } : {}) });
         continue;
       }
       const { hint: h, labels } = stripDesignators(hint.text, scope, v);
@@ -94,11 +100,11 @@ export async function readingCheck(
 }
 
 /** The hint's units outside every reading (or every scope) and every chrome run: what an attestation may have missed. */
-export async function unreadUnits(r: RecordDoc, format: Format, parses: Parses, chrome: readonly string[]): Promise<Unit[]> {
-  const op = format.ops.find((o) => !o.startsWith("audio.") && !o.startsWith("media.")) ?? null;
-  if (!op) return [];
-  const hint = await hintAt(parses, op, [{ whole: true }]);
-  if (!hint) return [];
+export async function unreadUnits(r: RecordDoc, format: Format, parses: Parses | null, chrome: readonly string[]): Promise<Unit[] | null> {
+  const op = readingOp(format);
+  if (!op || !parses) return null;
+  const hint = await hintAt(parses, op, [{ whole: true }]).catch(() => null);
+  if (!hint) return null;
   const read: string[] = [...Object.keys(r.readings ?? {})];
   const walk = (ss: readonly Scope[] | undefined) => {
     for (const s of ss ?? []) {

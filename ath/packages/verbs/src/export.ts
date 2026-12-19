@@ -7,19 +7,18 @@ import { dirname, join } from "node:path";
 import { defineContract, z } from "@ath/contracts";
 import { proxy } from "@ath/engine/export/markdown.ts";
 import { entityQuads, type Quad, quadText, recordQuads, termQuads } from "@ath/engine/export/nquads.ts";
-import { Parses } from "@ath/engine/formats/index.ts";
 import { isEntityName, ownEntity } from "@ath/engine/graph/entity.ts";
 import { accepted, rulingsOf } from "@ath/engine/graph/rulings.ts";
 import { chain, containersIndex, holdings, ownEntities, ownRecords, recordView, resolvePrefix } from "@ath/engine/instance/instance.ts";
 import { passOf } from "@ath/engine/pass/coverage.ts";
-import { unreadUnits } from "@ath/engine/pass/reading-check.ts";
+import { readingOp, unreadUnits } from "@ath/engine/pass/reading-check.ts";
 import { provenance } from "@ath/engine/testimony/testimony.ts";
 import { termFile } from "@ath/engine/vocab/load.ts";
 import { VOCABS } from "@ath/engine/vocab/terms.ts";
 import { parseLines } from "@ath/kit/canonical.ts";
 import { defineCommand } from "@ath/kit/define.ts";
 import { AthError } from "@ath/kit/errors.ts";
-import { resolver } from "./artifacts.ts";
+import { resolver, verifiedReadingSource } from "./artifacts.ts";
 import { custodyIndex, instanceOf } from "./context.ts";
 import { viewer } from "./view.ts";
 
@@ -46,18 +45,16 @@ export const exportMarkdown = defineCommand({
       if (!view.record) throw new AthError("NOT_FOUND", `${hash} has no record to export`);
       const acc = [...accepted(rulingsOf(inst))].filter((k) => k.startsWith(`${hash}|`)).map((k) => k.split("|")[1]!);
       let remainder: { units?: number; characters?: [number, number] } = {};
-      const bytes = (await res.resolve(hash)).bytes;
-      if (view.format.class === "rendered")
-        remainder = {
-          units: (
-            await unreadUnits(
-              view.record,
-              view.format,
-              new Parses(bytes),
-              view.chrome.map((c) => c.at),
-            )
-          ).length,
-        };
+      if (readingOp(view.format)) {
+        const parses = await verifiedReadingSource(res, hash, view.format);
+        const unread = await unreadUnits(
+          view.record,
+          view.format,
+          parses,
+          view.chrome.map((c) => c.at),
+        );
+        if (unread) remainder = { units: unread.length };
+      }
       const markdown = proxy({ hash, record: view.record, vocab: vw.vocab.vocab, accepted: acc, chrome: view.chrome, remainder });
       const containers = containersIndex(inst);
       const chainOf = provenance(
