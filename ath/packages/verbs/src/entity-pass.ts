@@ -109,6 +109,7 @@ export async function signEntityLines(
         problems.push(`${where}: \`${k}\` is not a key of a claim line; the pass gives its authorship`);
     const l: Line = { pred: raw.pred, val: raw.val, ...(raw.qual ? { qual: raw.qual as J } : {}) };
     for (const p of sortsProblems(l, v, held, kindsOf)) problems.push(`${where}: ${p}`);
+    if (raw.pred === "is" && (raw.ev !== undefined || raw.qual !== undefined)) problems.push(`${where}: is takes a kind alone`);
     if (raw.pred !== "is") {
       const ev: Line["ev"] = [];
       for (const [k, e] of ((raw.ev as J[] | undefined) ?? []).entries()) {

@@ -62,7 +62,7 @@ const textOf = (v: unknown): string | null =>
         : JSON.stringify(v);
 
 /** The same grammar at signing and verification, including files edited outside the tool. */
-function evidenceProblem(e: EvidenceEntry): string | null {
+export function evidenceProblem(e: EvidenceEntry): string | null {
   for (const key of Object.keys(e)) {
     if (!["anchor", "quote", "mode", "binding", "reason", "prefix", "suffix"].includes(key)) return `unknown evidence key ${key}`;
   }

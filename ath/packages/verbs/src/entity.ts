@@ -4,9 +4,10 @@
 // other's; a split moves the claims named to a new entity, with the pass lines they need. An extension renames none of
 // its base's entities.
 import { defineContract, z } from "@ath/contracts";
-import { isEntityName, type Line, ownEntity, serializeEntity } from "@ath/engine/graph/entity.ts";
+import { checkedEntity, isEntityName, type Line, ownEntity } from "@ath/engine/graph/entity.ts";
 import { ownRulings, rulingsPath } from "@ath/engine/graph/rulings.ts";
-import { entityPath, type Instance, ownEntities } from "@ath/engine/instance/instance.ts";
+import { entityNames, entityPath, type Instance, ownEntities } from "@ath/engine/instance/instance.ts";
+import { loadVocabulary } from "@ath/engine/vocab/load.ts";
 import { canonicalLine } from "@ath/kit/canonical.ts";
 import { defineCommand } from "@ath/kit/define.ts";
 import { AthError } from "@ath/kit/errors.ts";
@@ -14,26 +15,36 @@ import { commitJournal, type JournalWrite } from "@ath/kit/journal.ts";
 import { instanceState } from "@ath/kit/xdg.ts";
 import { instanceOf } from "./context.ts";
 
-/** Rewrite `ath://<from>` to `ath://<to>` wherever a string value holds it. */
-function rewrite<T>(v: T, from: string, to: string): T {
-  if (typeof v === "string") return (v === `ath://${from}` ? `ath://${to}` : v) as T;
-  if (Array.isArray(v)) return v.map((x) => rewrite(x, from, to)) as T;
-  if (v && typeof v === "object")
-    return Object.fromEntries(Object.entries(v).map(([k, x]) => [k, k === "of" && x === from ? to : rewrite(x, from, to)])) as T;
+/** Change references only. Never change the words of a quotation, a review note or a ruling's reason. */
+function rewrite<T>(v: T, from: string, to: string, passes?: ReadonlyMap<string, string>, field?: string): T {
+  if (typeof v === "string") {
+    if ((field === "of" || field === "entity") && v === from) return to as T;
+    if (v === `ath://${from}`) return `ath://${to}` as T;
+    if (field === "on" && v.startsWith(`ath://${from}#`)) {
+      const id = v.split("#")[1]!;
+      return `ath://${to}#${passes?.get(id) ?? id}` as T;
+    }
+    return v;
+  }
+  if (Array.isArray(v)) return v.map((x) => rewrite(x, from, to, passes, field)) as T;
+  if (v && typeof v === "object") {
+    if ("pred" in v && v.pred === "pass") return v;
+    const literal = new Set(["ev", "as", "note", "why", "by", "verify", "reason", "quote", "prefix", "suffix"]);
+    return Object.fromEntries(Object.entries(v).map(([k, x]) => [k, literal.has(k) ? x : rewrite(x, from, to, passes, k)])) as T;
+  }
   return v;
 }
 
-/** The writes that point every reference to `from` at `to`, across this instance's entities and rulings. */
-function references(inst: Instance, from: string, to: string, skip: Set<string>): JournalWrite[] {
+function references(inst: Instance, from: string, to: string, skip: Set<string>, passes?: ReadonlyMap<string, string>): JournalWrite[] {
   const out: JournalWrite[] = [];
   for (const n of ownEntities(inst)) {
     if (skip.has(n)) continue;
     const lines = ownEntity(inst, n)!;
     const next = lines.map((l) => rewrite(l, from, to));
-    if (JSON.stringify(next) !== JSON.stringify(lines)) out.push({ path: entityPath(inst, n), content: serializeEntity(next) });
+    if (JSON.stringify(next) !== JSON.stringify(lines)) out.push({ path: entityPath(inst, n), content: checkedEntity(next) });
   }
   const rs = ownRulings(inst);
-  const nr = rs.map((r) => rewrite(r, from, to));
+  const nr = rs.map((r) => rewrite(r, from, to, passes));
   if (JSON.stringify(nr) !== JSON.stringify(rs))
     out.push({ path: rulingsPath(inst), content: nr.map((r) => `${canonicalLine(r)}\n`).join("") });
   return out;
@@ -41,6 +52,7 @@ function references(inst: Instance, from: string, to: string, skip: Set<string>)
 
 function own(inst: Instance, name: string): Line[] {
   if (!isEntityName(name)) throw new AthError("USAGE", `'${name}' is not an entity name`);
+  if (inst.base && entityNames(inst.base).includes(name)) throw new AthError("CONFLICT", `${name} belongs to the base`);
   const lines = ownEntity(inst, name);
   if (!lines)
     throw new AthError(
@@ -75,9 +87,10 @@ export const entityRename = defineCommand({
     const inst = instanceOf(ctx);
     const lines = own(inst, a.from);
     if (!isEntityName(a.to)) throw new AthError("USAGE", `'${a.to}' is not an entity name`);
-    if (ownEntity(inst, a.to)) throw new AthError("CONFLICT", `${a.to} exists; merge into it instead`);
+    if (entityNames(inst).includes(a.to) || loadVocabulary(inst).vocab.kinds.has(a.to))
+      throw new AthError("CONFLICT", `${a.to} exists; merge into it instead`);
     const writes: JournalWrite[] = [
-      { path: entityPath(inst, a.to), content: serializeEntity(lines.map((l) => rewrite(l, a.from, a.to))) },
+      { path: entityPath(inst, a.to), content: checkedEntity(lines.map((l) => rewrite(l, a.from, a.to))) },
       { path: entityPath(inst, a.from), content: null },
       ...references(inst, a.from, a.to, new Set([a.from])),
     ];
@@ -107,6 +120,7 @@ export const entityMerge = defineCommand({
   }),
   run(ctx, a) {
     const inst = instanceOf(ctx);
+    if (a.from === a.into) throw new AthError("CONFLICT", "an entity cannot merge into itself");
     const src = own(inst, a.from);
     const dst = own(inst, a.into);
     let n = Math.max(0, ...dst.filter((l) => l.pred === "pass").map((l) => Number(String((l.val as { id: string }).id).slice(1))));
@@ -118,9 +132,9 @@ export const entityMerge = defineCommand({
       return r.pass ? { ...r, pass: ids.get(r.pass) ?? r.pass } : r;
     });
     const writes: JournalWrite[] = [
-      { path: entityPath(inst, a.into), content: serializeEntity([...dst, ...moved]) },
+      { path: entityPath(inst, a.into), content: checkedEntity([...dst.map((l) => rewrite(l, a.from, a.into)), ...moved]) },
       { path: entityPath(inst, a.from), content: null },
-      ...references(inst, a.from, a.into, new Set([a.from, a.into])),
+      ...references(inst, a.from, a.into, new Set([a.from, a.into]), ids),
     ];
     journal(ctx, inst, writes);
     return { data: { from: a.from, into: a.into, lines: moved.length } };
@@ -151,7 +165,8 @@ export const entitySplit = defineCommand({
   run(ctx, a) {
     const inst = instanceOf(ctx);
     const lines = own(inst, a.from);
-    if (!isEntityName(a.to) || ownEntity(inst, a.to)) throw new AthError("CONFLICT", `${a.to} is not a new entity name`);
+    if (!isEntityName(a.to) || entityNames(inst).includes(a.to) || loadVocabulary(inst).vocab.kinds.has(a.to))
+      throw new AthError("CONFLICT", `${a.to} is not a new entity name`);
     const picks = a.claim.map((c) => {
       const eq = c.indexOf("=");
       return eq < 0 ? { pred: c } : { pred: c.slice(0, eq), val: c.slice(eq + 1) };
@@ -160,12 +175,12 @@ export const entitySplit = defineCommand({
       l.pred !== "pass" && l.pred !== "is" && picks.some((p) => p.pred === l.pred && (p.val === undefined || String(l.val) === p.val));
     const moving = lines.filter(hit);
     if (!moving.length) throw new AthError("NOT_FOUND", `${a.from} has no claim ${a.claim.join(", ")}`);
-    const need = new Set(moving.map((l) => l.pass));
+    const need = new Set(lines.filter((l) => hit(l) || l.pred === "is").map((l) => l.pass));
     const passes = lines.filter((l) => l.pred === "pass" && need.has(String((l.val as { id: string }).id)));
     const kinds = lines.filter((l) => l.pred === "is");
     journal(ctx, inst, [
-      { path: entityPath(inst, a.to), content: serializeEntity([...passes, ...kinds, ...moving]) },
-      { path: entityPath(inst, a.from), content: serializeEntity(lines.filter((l) => !hit(l))) },
+      { path: entityPath(inst, a.to), content: checkedEntity([...passes, ...kinds, ...moving]) },
+      { path: entityPath(inst, a.from), content: checkedEntity(lines.filter((l) => !hit(l))) },
     ]);
     return { data: { from: a.from, to: a.to, moved: moving.length } };
   },

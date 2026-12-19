@@ -9,6 +9,7 @@ import { byCodePoint, canonicalJson, canonicalLine, type JsonObject, parseLines 
 import { AthError } from "@ath/kit/errors.ts";
 import { writeAtomic } from "@ath/kit/fs.ts";
 import { chain, entityPath, type Instance } from "../instance/instance.ts";
+import { evidenceProblem } from "./binding.ts";
 
 export interface EvidenceEntry {
   anchor: string;
@@ -63,7 +64,12 @@ export function ownEntity(i: Instance, name: string): Line[] | null {
   const p = entityPath(i, name);
   if (!existsSync(p)) return null;
   try {
-    return parseLines(readFileSync(p, "utf8"), relative(i.root, p)) as Line[];
+    const lines = parseLines(readFileSync(p, "utf8"), relative(i.root, p)) as Line[];
+    for (const [j, l] of lines.entries()) {
+      const problem = lineShapeProblem(l);
+      if (problem) throw new AthError("CONFLICT", `${name}, line ${j + 1}: ${problem}`);
+    }
+    return lines;
   } catch (e) {
     throw new AthError("CONFLICT", (e as Error).message);
   }
@@ -79,15 +85,68 @@ export function entityView(i: Instance, name: string): Held[] | null {
 export function writeEntity(i: Instance, name: string, lines: readonly Line[]): string {
   if (i.readonly) throw new AthError("CONFLICT", `${i.config.name} is a base and is read-only here`);
   const p = entityPath(i, name);
-  writeAtomic(p, serializeEntity(lines));
+  writeAtomic(p, checkedEntity(lines));
   return relative(i.root, p);
 }
 
-/** Whether a line's authorship is as §6.2.3 requires: exactly one of `by` and `pass`, a `pass` that resolves in its
- * file — the `pass` line itself carrying neither. */
+const object = (x: unknown): x is JsonObject => !!x && typeof x === "object" && !Array.isArray(x);
+function lineShapeProblem(l: Line): string | null {
+  if (!object(l) || typeof l.pred !== "string" || !l.pred || !("val" in l)) return "a line needs a predicate and a value";
+  if (l.pred === "pass" && (!object(l.val) || typeof l.val.id !== "string")) return "a pass needs an id";
+  if (l.qual !== undefined && !object(l.qual)) return "qual is a mapping";
+  if (l.ev !== undefined && (!Array.isArray(l.ev) || l.ev.some((e) => !object(e) || typeof e.anchor !== "string")))
+    return "ev is an array of entries with anchors";
+  return null;
+}
+
+export function passIds(lines: readonly Line[]): Set<string> {
+  return new Set(lines.filter((l) => l.pred === "pass").map((l) => String((l.val as JsonObject).id)));
+}
+
+/** Validate before signing, sorting or preparing a multi-file journal. The checker can still compare
+ * a file with its canonical representation and name the faulty line without rewriting it. */
+export function checkedEntity(lines: readonly Line[]): string {
+  for (const l of lines) {
+    const problem = lineShapeProblem(l);
+    if (problem) throw new AthError("CONFLICT", problem);
+  }
+  const ids = passIds(lines);
+  for (const l of lines) {
+    const problem = authorshipProblem(l, ids);
+    if (problem) throw new AthError("CONFLICT", `${l.pred}: ${problem}`);
+    for (const e of l.ev ?? []) {
+      const issue = evidenceProblem(e);
+      if (issue) throw new AthError("CONFLICT", issue);
+    }
+  }
+  return serializeEntity(lines);
+}
+
+/** Only authored fields survive. In particular standing, status, demand, revision, and derived
+ * lookup information belong to no line of an entity file (§§6.2, 12, 14.1, 17.2). */
 export function authorshipProblem(l: Line, passes: ReadonlySet<string>): string | null {
-  if (l.pred === "pass") return l.by !== undefined || l.pass !== undefined ? "a pass line carries no authorship" : null;
-  if ((l.by === undefined) === (l.pass === undefined)) return "a line carries exactly one of `by` and `pass`";
-  if (l.pass !== undefined && !passes.has(l.pass)) return `its pass ${l.pass} is no pass of this file`;
+  const allowed = l.pred === "pass" ? ["pred", "val"] : l.pred === "is" ? ["pred", "val", "pass"] : ["pred", "val", "qual", "ev", "pass"];
+  const extra = Object.keys(l).find((k) => !allowed.includes(k));
+  if (extra) return `undeclared entity key ${extra}`;
+  if (l.pred === "pass") {
+    const p = l.val as JsonObject;
+    const field = Object.keys(p).find((k) => !["id", "by", "verify", "vocab", "date", "note"].includes(k));
+    if (field) return `undeclared pass key ${field}`;
+    if (typeof p.id !== "string" || !/^p[1-9]\d*$/.test(p.id)) return "invalid pass id";
+    if (typeof p.by !== "string" || !p.by.trim() || typeof p.verify !== "string" || !p.verify.trim() || p.by === p.verify)
+      return "a pass requires distinct author and verifier";
+    if (typeof p.vocab !== "string" || !/^b3:[a-f0-9]{16}$/.test(p.vocab)) return "malformed vocabulary pin";
+    if (
+      typeof p.date !== "string" ||
+      !/^\d{4}-\d\d-\d\d$/.test(p.date) ||
+      !Number.isFinite(Date.parse(p.date)) ||
+      new Date(p.date).toISOString().slice(0, 10) !== p.date
+    )
+      return "expected calendar date";
+    if (p.note !== undefined && typeof p.note !== "string") return "a pass note is text";
+    return null;
+  }
+  if (typeof l.pass !== "string" || !passes.has(l.pass)) return `its pass ${l.pass} is no pass of this file`;
+  if (l.pred !== "is" && !Array.isArray(l.ev)) return "each claim needs its evidence array";
   return null;
 }

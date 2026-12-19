@@ -7,7 +7,7 @@ import { formatOf, Parses, surfaceAt } from "@ath/engine/formats/index.ts";
 import { sniffMime } from "@ath/engine/formats/sniff.ts";
 import { type EntryState, entryState, type Locate, type Target } from "@ath/engine/graph/binding.ts";
 import { type DemandItem, demand } from "@ath/engine/graph/demand.ts";
-import { entityView, type Held, type Line } from "@ath/engine/graph/entity.ts";
+import { authorshipProblem, entityView, type Held, type Line, passIds } from "@ath/engine/graph/entity.ts";
 import { suggestMoves } from "@ath/engine/graph/move.ts";
 import { distrusts, type Ruling, rulingsOf } from "@ath/engine/graph/rulings.ts";
 import { type Statuses, statuses } from "@ath/engine/graph/status.ts";
@@ -38,6 +38,15 @@ export interface Graph {
 
 export async function openGraph(ctx: KitCtx, inst: Instance): Promise<Graph> {
   const index = custodyIndex(ctx);
+  try {
+    return await graphWithIndex(ctx, inst, index);
+  } catch (e) {
+    index.close();
+    throw e;
+  }
+}
+
+async function graphWithIndex(ctx: KitCtx, inst: Instance, index: ReturnType<typeof custodyIndex>): Promise<Graph> {
   const res = resolver(ctx, inst, index);
   const vw = viewer(inst, res.resolve);
   const v = vw.vocab.vocab;
@@ -192,9 +201,30 @@ export async function openGraph(ctx: KitCtx, inst: Instance): Promise<Graph> {
   const rulings = rulingsOf(inst);
   const d = distrusts(rulings);
   const states = new Map<Line, EntryState[]>();
-  for (const [name, lines] of entities)
+  for (const [name, lines] of entities) {
+    const local = new Map<string, { ids: Set<string>; bad: Map<string, string> }>();
+    for (const owner of new Set(lines.map((h) => h.instance))) {
+      const own = lines.filter((h) => h.instance === owner).map((h) => h.line);
+      const ids = passIds(own);
+      const bad = new Map<string, string>();
+      for (const l of own)
+        if (l.pred === "pass") {
+          const pr = authorshipProblem(l, ids);
+          if (pr) bad.set(String((l.val as { id: string }).id), pr);
+        }
+      local.set(owner, { ids, bad });
+    }
     for (const h of lines) {
       if (!h.line.ev?.length) continue;
+      const { ids, bad } = local.get(h.instance)!;
+      const issue = authorshipProblem(h.line, ids) ?? bad.get(h.line.pass ?? "");
+      if (issue) {
+        states.set(
+          h.line,
+          h.line.ev.map(() => ({ state: "flagged", reason: issue })),
+        );
+        continue;
+      }
       const out: EntryState[] = [];
       for (const e of h.line.ev) {
         const loc = await locate(e.anchor);
@@ -214,6 +244,7 @@ export async function openGraph(ctx: KitCtx, inst: Instance): Promise<Graph> {
       }
       states.set(h.line, out);
     }
+  }
   const props = v.properties;
   const st = await statuses({
     entities,

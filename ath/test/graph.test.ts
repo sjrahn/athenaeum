@@ -448,3 +448,122 @@ describe("entity verbs and check", () => {
     );
   });
 });
+
+describe("entity file safety", () => {
+  test("a stored verdict or fabricated pass cannot give a claim standing or be normalized back to disk", async () => {
+    const w = await world();
+    await w.read(LISTING, [[ADDR, "12 Quay Street"]]);
+    const stage = await w.claim("bay-house", [
+      { pred: "is", val: "residence" },
+      { pred: "address", val: "12 Quay Street", ev: [ev(`ath://${LISTING}?${ADDR}`, "12 Quay Street")] },
+    ]);
+    expect(stage.code, stage.stdout).toBe(0);
+    const p = join(w.root, "graph/entities/ba/bay-house.jsonl");
+    const before = readFileSync(p, "utf8");
+    function replace(pred: string, fn: (l: Record<string, unknown>) => void) {
+      const text = `${before
+        .trim()
+        .split("\n")
+        .map((s) => {
+          const l = JSON.parse(s);
+          if (l.pred === pred) fn(l);
+          return JSON.stringify(l);
+        })
+        .join("\n")}\n`;
+      writeFileSync(p, text);
+      return text;
+    }
+    for (const field of ["status", "standing", "demand", "relevance", "revision", "history", "verified_at"]) {
+      const invalid = replace("address", (l) => {
+        l[field] = "injected";
+      });
+      const check = await w.run(["check", "--all"]);
+      expect(check.code, check.stdout).toBe(1);
+      expect(check.stdout).toContain(`undeclared entity key ${field}`);
+      const verify = await w.run(["verify"]);
+      expect(verify.code).toBe(1);
+      expect(verify.stdout).toContain("flagged");
+      expect((await w.run(["sort", "bay-house"])).code).not.toBe(0);
+      expect(readFileSync(p, "utf8")).toBe(invalid);
+    }
+    for (const fields of [{ stale: true }, { verify: A.ATH_ACTOR }, { vocab: "unknown" }, { date: "2026-02-30" }]) {
+      replace("pass", (l) => Object.assign(l.val as object, fields));
+      const verify = await w.run(["verify"]);
+      expect(verify.code, verify.stdout).toBe(1);
+      expect(verify.stdout).toContain("flagged");
+    }
+    replace("address", (l) => {
+      l.ev = [null];
+    });
+    const invalid = await w.run(["check"]);
+    expect(invalid.code).not.toBe(0);
+    expect(invalid.stdout).toContain("ev is an array");
+    expect(invalid.stdout).not.toContain("INTERNAL");
+    writeFileSync(p, before);
+    expect((await w.run(["verify"])).code).toBe(0);
+  });
+
+  test("a split retains the earlier kind pass, and invalid destinations leave both subjects intact", async () => {
+    const w = await world();
+    expect((await w.claim("birch-house", [{ pred: "is", val: "residence" }])).code).toBe(0);
+    expect((await w.claim("birch-house", [{ pred: "display-name", val: "Birch" }])).code).toBe(0);
+    const p = join(w.root, "graph/entities/bi/birch-house.jsonl");
+    const before = readFileSync(p, "utf8");
+    for (const argv of [
+      ["merge", "birch-house", "birch-house"],
+      ["rename", "birch-house", "residence"],
+      ["split", "birch-house", "vessel", "--claim", "display-name"],
+    ]) {
+      expect((await w.run(["entity", ...argv])).code).not.toBe(0);
+      expect(readFileSync(p, "utf8")).toBe(before);
+    }
+    const r = await w.run(["entity", "split", "birch-house", "spruce-house", "--claim", "display-name"]);
+    expect(r.code, r.stdout).toBe(0);
+    const dest = readFileSync(join(w.root, "graph/entities/sp/spruce-house.jsonl"), "utf8");
+    expect(dest.match(/"pred":"pass"/g)).toHaveLength(2);
+    expect((await w.run(["check", "--all"])).code).toBe(0);
+  });
+
+  test("a merge rewrites incoming and destination references and distrust, with literal evidence preserved", async () => {
+    const w = await world();
+    await w.vocab("properties", "same-block", { pred: "range", val: "residence" });
+    await w.read(LISTING, [[ADDR, "ath://red-house"]]);
+    expect(
+      (
+        await w.claim("red-house", [
+          { pred: "is", val: "residence" },
+          { pred: "display-name", val: "Red" },
+        ])
+      ).code,
+    ).toBe(0);
+    for (const name of ["blue-house", "green-house"])
+      expect(
+        (
+          await w.claim(name, [
+            { pred: "is", val: "residence" },
+            {
+              pred: "same-block",
+              val: "ath://red-house",
+              qual: { as: "ath://red-house" },
+              ev: [ev(`ath://${LISTING}?${ADDR}`, "ath://red-house")],
+            },
+          ])
+        ).code,
+      ).toBe(0);
+    const rule = await w.owner(["rule", "distrust", "ath://red-house#p1", "--why", "ath://red-house"]);
+    expect(rule.code, rule.stderr).toBe(0);
+    const r = await w.run(["entity", "merge", "red-house", "blue-house"]);
+    expect(r.code, r.stdout).toBe(0);
+    for (const name of ["blue-house", "green-house"]) {
+      const text = readFileSync(join(w.root, "graph/entities", name.slice(0, 2), `${name}.jsonl`), "utf8");
+      expect(text).toContain('"val":"ath://blue-house"');
+      expect(text).toContain('"as":"ath://red-house"');
+      expect(text).toContain('"quote":"ath://red-house"');
+    }
+    const rules = readFileSync(join(w.root, "rulings.jsonl"), "utf8");
+    expect(rules).toContain('"on":"ath://blue-house#p2"');
+    expect(rules).toContain('"why":"ath://red-house"');
+    const check = await w.run(["check", "--all"]);
+    expect(check.code, check.stdout).toBe(0);
+  });
+});
