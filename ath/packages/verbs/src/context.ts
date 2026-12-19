@@ -1,4 +1,5 @@
 // context.ts — what a verb opens: the instance and its chain, the host's local store and custody index.
+import { statSync } from "node:fs";
 import { join } from "node:path";
 import { type CustodyIndex, type LocalStore, openIndex, openLocalStore } from "@ath/custody";
 import { type Instance, openInstance } from "@ath/engine/instance/instance.ts";
@@ -16,7 +17,13 @@ export function instanceOf(ctx: KitCtx, diagnostic?: "instance" | "vocab"): Inst
 
 export const localStore = (ctx: KitCtx): LocalStore => openLocalStore(ctx.host.data);
 /** The host's custody index; a verb that does not hold the `index` lock takes it should the index need rebuilding. */
-export const custodyIndex = (ctx: KitCtx): CustodyIndex =>
-  openIndex(join(ctx.host.state, "index.sqlite"), () =>
-    ctx.held?.includes("index") ? null : acquireLocks(() => ctx.host.state, ["index"], ctx.wall.now()),
+export function custodyIndex(ctx: KitCtx): CustodyIndex {
+  const path = join(ctx.host.state, "index.sqlite");
+  const held = ctx.held?.includes("index");
+  // On a new host there are no beliefs yet. A reader can observe that empty state
+  // without creating a writable database beside a daemon that has not inventoried yet.
+  if (!held && !statSync(path, { throwIfNoEntry: false })) return openIndex(":memory:");
+  return openIndex(path, () =>
+    held ? null : acquireLocks(() => ctx.host.state, ["index"], ctx.wall.now(), process.pid, ctx.indexWriter, ctx.host.runtime),
   );
+}

@@ -28,6 +28,7 @@ export interface InvokeOpts {
   history?: boolean;
   /** For messages: how the verb was reached. */
   via: string;
+  indexWriter?: KitCtx["indexWriter"];
 }
 
 const nullIo: Io = { out: () => {}, err: () => {} };
@@ -79,6 +80,7 @@ export async function invoke(o: InvokeOpts): Promise<{ envelope: Envelope; exit:
     cwd: o.cwd,
     json: true,
     via: o.via,
+    indexWriter: o.indexWriter,
     prog: `ath ${cmd.replaceAll("-", " ")}`,
   };
   try {

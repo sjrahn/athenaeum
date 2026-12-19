@@ -15,6 +15,7 @@ import { errEnvelope } from "@ath/kit/envelope.ts";
 import { AthError } from "@ath/kit/errors.ts";
 import { writeAtomic } from "@ath/kit/fs.ts";
 import { httpStatus, invoke } from "@ath/kit/invoke.ts";
+import { claimIndexWriter, type IndexWriter } from "@ath/kit/locks.ts";
 import { narrowerProfile, parseProfile } from "@ath/kit/profiles.ts";
 import type { Registry } from "@ath/kit/registry.ts";
 import { findRoot, instanceId } from "@ath/kit/root.ts";
@@ -101,20 +102,31 @@ const sameRun = (a: Run, b: Run) => a.kind === b.kind && a.root === b.root && a.
 export async function startDaemon(o: StartOpts): Promise<DaemonHandle> {
   const host = hostPaths(o.env);
   const paths = daemonPaths(host);
+  const prior = pidAlive(paths.pid);
+  if (prior !== null) throw new AthError("CONFLICT", `a host daemon is already running (pid ${prior}, ${paths.pid})`);
+  const indexWriter = claimIndexWriter(host.state);
+  try {
+    return await serve(o, indexWriter);
+  } catch (e) {
+    indexWriter.release();
+    throw e;
+  }
+}
+
+async function serve(o: StartOpts, indexWriter: IndexWriter): Promise<DaemonHandle> {
+  const host = hostPaths(o.env);
+  const paths = daemonPaths(host);
   const now = o.now ?? Date.now;
   const timers = o.timers ?? realTimers;
   const log = o.log ?? (() => {});
   let config = loadDaemonConfig(host, o.env);
   let reloadError: string | null = null;
 
-  mkdirSync(host.runtime, { recursive: true, mode: 0o700 });
-  const prior = pidAlive(paths.pid);
-  if (prior !== null && prior !== process.pid)
-    throw new AthError("CONFLICT", `a host daemon is already running (pid ${prior}, ${paths.pid})`);
-  writeAtomic(paths.pid, `${process.pid}\n`, 0o600);
-  rmSync(paths.socket, { force: true }); // a dead daemon's socket
-
   const persisted = loadPersisted(paths.state);
+  mkdirSync(host.runtime, { recursive: true, mode: 0o700 });
+  rmSync(paths.socket, { force: true }); // a dead daemon's socket
+  writeAtomic(paths.pid, `${process.pid}\n`, 0o600);
+
   const save = () => {
     try {
       savePersisted(paths.state, persisted);
@@ -134,6 +146,7 @@ export async function startDaemon(o: StartOpts): Promise<DaemonHandle> {
   const run = (verb: string, args: Record<string, unknown>, root: string, history = true) =>
     invoke({
       registry: o.registry,
+      indexWriter,
       verb,
       args,
       caller: self,
@@ -364,6 +377,7 @@ export async function startDaemon(o: StartOpts): Promise<DaemonHandle> {
     };
     const { envelope } = await invoke({
       registry: o.registry,
+      indexWriter,
       verb,
       args,
       caller,
@@ -377,7 +391,7 @@ export async function startDaemon(o: StartOpts): Promise<DaemonHandle> {
     return reply(envelope);
   }
 
-  let server: ReturnType<typeof Bun.serve>;
+  let server: ReturnType<typeof Bun.serve> | undefined;
   try {
     server = Bun.serve({
       unix: paths.socket,
@@ -385,15 +399,11 @@ export async function startDaemon(o: StartOpts): Promise<DaemonHandle> {
     });
     chmodSync(paths.socket, 0o600);
   } catch (e) {
+    await server?.stop(true);
     rmSync(paths.pid, { force: true });
+    rmSync(paths.socket, { force: true });
     throw new AthError("EXTERNAL", `could not listen on ${paths.socket}: ${(e as Error).message}`);
   }
-
-  // an interrupted queue resumes first; then a baseline look at the stores, and the schedule
-  for (const [root, q] of persisted.queue) if (q.actions.length) enqueue({ kind: "reconcile", root });
-  if (config.poll) await poll();
-  await tick();
-  arm();
 
   const handle: DaemonHandle = {
     socket: paths.socket,
@@ -461,20 +471,38 @@ export async function startDaemon(o: StartOpts): Promise<DaemonHandle> {
       for (const t of settling.values()) timers.clearTimeout(t);
       settling.clear();
       pending.length = 0;
-      await server.stop(true);
-      if (worker) {
-        let t: ReturnType<typeof setTimeout> | undefined;
-        await Promise.race([worker, new Promise<void>((r) => (t = setTimeout(r, o.stopWaitMs ?? 60_000)))]);
-        clearTimeout(t);
-      }
-      save();
-      rmSync(paths.socket, { force: true });
       try {
-        if (readFileSync(paths.pid, "utf8").trim() === String(process.pid)) rmSync(paths.pid, { force: true });
-      } catch {
-        // already gone
+        await server?.stop(true);
+        if (worker) {
+          let t: ReturnType<typeof setTimeout> | undefined;
+          await Promise.race([worker, new Promise<void>((r) => (t = setTimeout(r, o.stopWaitMs ?? 60_000)))]);
+          clearTimeout(t);
+        }
+        save();
+      } finally {
+        try {
+          rmSync(paths.socket, { force: true });
+          try {
+            if (readFileSync(paths.pid, "utf8").trim() === String(process.pid)) rmSync(paths.pid, { force: true });
+          } catch {
+            // already gone
+          }
+        } finally {
+          indexWriter.release();
+        }
       }
     },
   };
-  return handle;
+  try {
+    // an interrupted queue resumes first; then a baseline look at the stores, and the schedule
+    for (const [root, q] of persisted.queue) if (q.actions.length) enqueue({ kind: "reconcile", root });
+    if (config.poll) await poll();
+    await tick();
+    arm();
+
+    return handle;
+  } catch (e) {
+    await handle.stop();
+    throw e;
+  }
 }

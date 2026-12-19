@@ -245,7 +245,7 @@ export async function runCli(argv: readonly string[], deps: DispatchDeps): Promi
   };
 
   // a verb that writes the host index goes to the daemon when one runs; `--now` is a global flag the socket refuses,
-  // and an admin verb is confirmed here and never crosses it
+  // and an admin verb is confirmed here and never crosses it. The host lock still guards both local paths.
   if (deps.forward && def.meta.locks?.includes("index") && def.meta.tier !== "admin" && g.now === undefined) {
     let env: Envelope | null;
     try {
@@ -294,7 +294,14 @@ export async function execute(
   let held: { release(): void } | null = null;
   try {
     if (def.meta.locks?.length)
-      held = acquireLocks((s) => (s === "repository" ? instance!.state : ctx.host.state), def.meta.locks, ctx.wall.now());
+      held = acquireLocks(
+        (s) => (s === "repository" ? instance!.state : ctx.host.state),
+        def.meta.locks,
+        ctx.wall.now(),
+        process.pid,
+        ctx.indexWriter,
+        ctx.host.runtime,
+      );
     ctx.held = def.meta.locks ?? [];
     if (instance && journalPending(instance.state)) {
       const lock = def.meta.locks?.includes("repository") ? null : acquireLocks(() => instance.state, ["repository"], ctx.wall.now());

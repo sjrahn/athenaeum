@@ -207,11 +207,28 @@ describe("the daemon's socket", () => {
       // the same verb through the daemon and in-process answers alike
       const inv = await a.ok(["custody", "inventory"], { forward: fwd });
       expect(inv.stores.map((s: { store: string }) => s.store)).toEqual(["local"]);
-      // a verb that only reads stays here, and --now keeps a verb here too
-      expect((await a.run(["--now", "2026-03-20T09:00:00Z", "custody", "inventory"], { forward: fwd })).code).toBe(0);
+      // --now is not allowed over the socket. It cannot bypass the daemon by writing locally.
+      const hash = here.results[0].hash as string;
+      expect((await a.run(["--now", "2026-03-20T09:00:00Z", "custody", "where", hash], { forward: fwd })).code).toBe(0);
+      let forwarded = false;
+      const removed = await ath(["custody", "remove", hash, "--from", "local"], {
+        env: a.env,
+        cwd: a.root,
+        tty: true,
+        confirm: async () => "custody remove",
+        forward: async () => {
+          forwarded = true;
+          throw new Error("an admin verb must stay local");
+        },
+      });
+      expect(removed.code, removed.stdout).toBe(75);
+      expect(forwarded).toBe(false);
+      expect((await a.run(["custody", "inventory"])).code).toBe(75);
+      expect((await a.run(["--now", "2026-03-20T09:00:00Z", "custody", "inventory"], { forward: fwd })).code).toBe(75);
     } finally {
       await d.stop();
     }
+    expect((await a.run(["--now", "2026-03-20T09:00:00Z", "custody", "inventory"], { forward: fwd })).code).toBe(0);
     expect((here.results as { status: string }[])[0]!.status).toBe("new");
     const hist = a.history().trim().split("\n");
     const ingests = hist.map((l) => JSON.parse(l)).filter((l: { cmd: string }) => l.cmd === "ingest");
@@ -225,6 +242,7 @@ describe("the daemon's socket", () => {
     writeFileSync(a.paths.socket, "");
     const busy = await a.run(["custody", "inventory"], { forward: fwd });
     expect(busy.code).toBe(75);
+    expect((await a.run(["--now", "2026-03-20T09:00:00Z", "custody", "inventory"], { forward: fwd })).code).toBe(75);
   });
 
   test("the daemon verbs: unavailable without a daemon; status, trigger and reload answered by it", async () => {
@@ -294,7 +312,8 @@ describe("custody kept by the daemon", () => {
       await d.tick();
       await d.idle();
       expect((await a.ok(["store", "list"])).stores.find((s: { name: string }) => s.name === "usb").reachable).toBe(false);
-      expect((await a.run(["custody", "inventory", "usb"])).code).toBe(71);
+      expect((await a.run(["custody", "inventory", "usb"])).code).toBe(75);
+      expect((await a.run(["custody", "inventory", "usb"], { forward: forwarder(a.paths.socket, a.paths.pid) })).code).toBe(71);
       renameSync(join(a.h, "usb-away"), join(a.h, "usb"));
       a.tick(300_000);
       await d.tick();
@@ -339,6 +358,27 @@ describe("custody kept by the daemon", () => {
       delete process.env.FAKE_RCLONE_DOWN;
       await d?.stop();
     }
+  });
+
+  test("failed initialization removes the listener, pid and writer lock before retry", async () => {
+    const a = await host();
+    await expect(
+      startDaemon({
+        registry: buildRegistry(),
+        env: { ...process.env, ...a.env },
+        timers: {
+          setTimeout() {
+            throw new Error("synthetic timer setup failed");
+          },
+          clearTimeout() {},
+        },
+      }),
+    ).rejects.toThrow(/synthetic timer setup failed/);
+    expect(existsSync(a.paths.pid)).toBe(false);
+    expect(existsSync(a.paths.socket)).toBe(false);
+    expect((await a.run(["custody", "inventory"])).code).toBe(0);
+    const d = await a.start();
+    await d.stop();
   });
 
   test("a second daemon on the host is refused", async () => {

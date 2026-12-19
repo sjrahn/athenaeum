@@ -2,6 +2,7 @@
 // Interfaces only; each module implements its part. The model is the ita CLI's (architecture, not code).
 import type { AnyContract, ArgsOf, DataOf } from "@ath/contracts";
 import type { Io } from "./io.ts";
+import type { IndexWriter } from "./locks.ts";
 import type { HostPaths } from "./xdg.ts";
 
 // ── tiers, profiles and callers ─────────────────────────────────────────────────────────
@@ -141,6 +142,7 @@ export interface KitCtx {
   prog: string;
   /** The locks the running verb holds, set while it runs. */
   held?: readonly LockScope[];
+  indexWriter?: IndexWriter;
 }
 
 export interface RunResult<D> {

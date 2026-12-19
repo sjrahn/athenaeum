@@ -4,7 +4,7 @@
 // and from every receipt, the testimony it delivered, by hash and subject, so an instance's testimony is enumerable
 // (§5.7). It is a belief about the stores, never a record: deleting it is always safe.
 import { Database } from "bun:sqlite";
-import { mkdirSync } from "node:fs";
+import { existsSync, mkdirSync } from "node:fs";
 import { dirname } from "node:path";
 import { AthError } from "@ath/kit/errors.ts";
 
@@ -93,42 +93,49 @@ export interface CustodyIndex {
 
 /**
  * Open the index at `path`. `lock` takes the host's `index` lock (null when the caller already holds it); it is taken
- * only to drop an index of an older schema, so a reader never drops one beside a writer.
+ * for creation and schema changes. A routine read must not try a schema write beside a writer.
  */
 export function openIndex(path: string, lock?: () => { release(): void } | null): CustodyIndex {
   mkdirSync(dirname(path), { recursive: true });
-  const db = new Database(path, { create: true, strict: true });
-  db.exec("PRAGMA journal_mode = WAL; PRAGMA busy_timeout = 5000; PRAGMA cache_size = -65536;");
-  // the index is a belief, always safe to delete (§18.4.2): one of an older schema is dropped and re-inventoried; a
-  // newer tool's is left as it is, since dropping it would undo what a newer daemon keeps
-  const schema = () => {
-    const hasMeta = db.query<{ n: number }, []>("SELECT count(*) AS n FROM sqlite_master WHERE name = 'meta'").get()!.n > 0;
-    const found = hasMeta ? db.query<{ value: string }, []>("SELECT value FROM meta WHERE key = 'schema'").get()?.value : undefined;
-    if (Number(found) > Number(VERSION)) {
-      db.close();
-      throw new AthError("CONFIG", `${path}: index schema ${found}; this tool knows ${VERSION} — a newer ath keeps this index`);
+  const create = !existsSync(path);
+  let held = create ? lock?.() : undefined;
+  let opened: Database | undefined;
+  try {
+    const db = new Database(path, { create, strict: true });
+    opened = db;
+    db.exec("PRAGMA busy_timeout = 5000; PRAGMA cache_size = -65536;");
+    const schema = () => {
+      const meta = db.query<{ n: number }, []>("SELECT count(*) AS n FROM sqlite_master WHERE name='meta'").get()!.n > 0;
+      if (!meta) return null;
+      const found = db.query<{ value: string }, []>("SELECT value FROM meta WHERE key='schema'").get()?.value;
+      if (found === undefined || !/^[0-9]+$/.test(found) || Number(found) > Number(VERSION))
+        throw new AthError(
+          "CONFIG",
+          `${path}: index schema ${found ?? "unknown"}; this tool knows ${VERSION} — refusing to overwrite this index`,
+        );
+      return found;
+    };
+    if (schema() !== VERSION) {
+      if (!create) held = lock?.();
+      // Recheck under the host lock. Leave a future schema intact and rebuild an
+      // older one transactionally so an interrupted repair cannot expose half a schema.
+      const prior = schema();
+      if (prior !== VERSION) {
+        db.exec("PRAGMA journal_mode = WAL;");
+        db.transaction(() => {
+          if (prior !== null) for (const t of TABLES) db.exec(`DROP TABLE IF EXISTS ${t}`);
+          db.exec(SCHEMA);
+          db.run("INSERT INTO meta (key, value) VALUES ('schema', ?)", [VERSION]);
+        })();
+      }
     }
-    return hasMeta && found !== VERSION;
-  };
-  if (schema()) {
-    let held: { release(): void } | null | undefined;
-    try {
-      held = lock?.();
-    } catch (e) {
-      db.close();
-      throw e;
-    }
-    try {
-      // another process may have rebuilt it while this one waited
-      if (schema()) for (const t of TABLES) db.exec(`DROP TABLE IF EXISTS ${t}`);
-      db.exec(SCHEMA);
-      db.run("INSERT OR IGNORE INTO meta (key, value) VALUES ('schema', ?)", [VERSION]);
-    } finally {
-      held?.release();
-    }
+  } catch (e) {
+    opened?.close();
+    throw e;
+  } finally {
+    held?.release();
   }
-  db.exec(SCHEMA);
-  db.run("INSERT OR IGNORE INTO meta (key, value) VALUES ('schema', ?)", [VERSION]);
+  const db = opened;
   const delivered = (receipt: string) =>
     db
       .query<{ testimony: string; name: string }, [string]>("SELECT testimony, name FROM delivered WHERE receipt = ? ORDER BY rowid")

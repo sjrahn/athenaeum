@@ -3,8 +3,9 @@
 // The answer is the envelope. Two callers: the `daemon` verbs, for which a daemon that is not running is `unavailable`
 // (69), and the dispatcher handing over a verb that writes the host index, for which it means "run it here" — unless
 // the daemon's process is alive and its socket does not answer, which fails closed as `busy` rather than write beside it.
-import { existsSync, readFileSync } from "node:fs";
+import { existsSync } from "node:fs";
 import { AthError } from "@ath/kit/errors.ts";
+import { pidAlive } from "@ath/kit/locks.ts";
 import type { Caller, Envelope } from "@ath/kit/types.ts";
 
 /** `fetch` with Bun's `unix` option; injected so tests can stand one in. */
@@ -51,23 +52,7 @@ export async function request(r: Request): Promise<Envelope> {
   }
 }
 
-/** Whether the pid a pid file names is a live process. */
-export function pidAlive(pidFile: string): number | null {
-  let pid = 0;
-  try {
-    const t = readFileSync(pidFile, "utf8");
-    pid = /^\s*\d+\s*$/.test(t) ? Number(t) : 0;
-  } catch {
-    return null;
-  }
-  if (pid <= 1) return null;
-  try {
-    process.kill(pid, 0);
-    return pid;
-  } catch (e) {
-    return (e as NodeJS.ErrnoException).code === "EPERM" ? pid : null;
-  }
-}
+export { pidAlive };
 
 /** The envelope's data, or its error thrown; a daemon not running is `unavailable`. For the `daemon` verbs. */
 export async function ask<D>(r: Request): Promise<{ data: D; exitCode?: number; relayed: true }> {
