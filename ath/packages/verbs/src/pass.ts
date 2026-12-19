@@ -7,17 +7,26 @@
 import { existsSync, readFileSync } from "node:fs";
 import { resolve as resolvePath } from "node:path";
 import { defineContract, z } from "@ath/contracts";
-import { canonicalAt } from "@ath/engine/address/address.ts";
+import { canonicalAt, parseAddress, scopeAt } from "@ath/engine/address/address.ts";
 import { type Finding, recordChecks } from "@ath/engine/checks/record.ts";
 import { Parses } from "@ath/engine/formats/index.ts";
 import { entityView, isEntityName, ownEntity } from "@ath/engine/graph/entity.ts";
 import { accepted, rulingsOf } from "@ath/engine/graph/rulings.ts";
-import { holdings, type Instance, ownRecord, recordPath, recordView, resolvePrefix, writeRecord } from "@ath/engine/instance/instance.ts";
+import {
+  entityNames,
+  holdings,
+  type Instance,
+  ownRecord,
+  recordPath,
+  recordView,
+  resolvePrefix,
+  writeRecord,
+} from "@ath/engine/instance/instance.ts";
 import { answers, superseded } from "@ath/engine/pass/coverage.ts";
 import { readingCheck, unreadUnits } from "@ath/engine/pass/reading-check.ts";
-import { applyStaged } from "@ath/engine/pass/sign.ts";
+import { applyStaged, changedReadings } from "@ath/engine/pass/sign.ts";
 import { dropStaged, nextId, openPasses, readStaged, type StagedPass, writeStaged } from "@ath/engine/pass/staging.ts";
-import type { Reading, Scope } from "@ath/engine/record/document.ts";
+import { parseInput, type Reading, type Scope, validateRecord } from "@ath/engine/record/document.ts";
 import { pin } from "@ath/engine/vocab/terms.ts";
 import { defineCommand } from "@ath/kit/define.ts";
 import { AthError } from "@ath/kit/errors.ts";
@@ -242,11 +251,12 @@ export const passStage = defineCommand({
     if (s.by !== ctx.caller.actor) throw new AthError("DENIED", `${a.id} is ${s.by}'s to stage`);
     if (s.kind === "entity" && (a.at !== undefined || a.retire.length || a.attests.length || a.shape !== undefined))
       throw new AthError("USAGE", "an entity pass stages lines, from --file {lines: […]} or --line");
+    const supplied = new Set<string>();
     if (a.file) {
       const p = resolvePath(ctx.cwd, a.file);
       let doc: unknown;
       try {
-        doc = Bun.YAML.parse(readFileSync(p, "utf8"));
+        doc = parseInput(readFileSync(p, "utf8"));
       } catch (e) {
         throw new AthError("USAGE", `${a.file}: ${(e as Error).message}`);
       }
@@ -254,13 +264,22 @@ export const passStage = defineCommand({
       if (!r.success)
         throw new AthError("USAGE", `${a.file}: ${r.error.issues.map((i) => `${i.path.join(".")}: ${i.message}`).join("; ")}`);
       const f = r.data;
-      if (f.readings)
-        s.readings = {
-          ...(s.readings ?? {}),
-          ...Object.fromEntries(Object.entries(f.readings).map(([at, b]) => [canonicalAt(at), b as Reading])),
-        };
+      if (s.kind === "entity" && Object.keys(f).some((k) => k !== "note" && k !== "lines"))
+        throw new AthError("USAGE", "an entity pass stages lines");
+      if (f.readings) {
+        validateRecord({ readings: f.readings });
+        s.readings ??= {};
+        for (const [at, b] of Object.entries(f.readings)) {
+          const key = canonicalAt(at);
+          supplied.add(key);
+          s.readings[key] = b as Reading;
+        }
+      }
       if (f.retire) s.retire = [...new Set([...(s.retire ?? []), ...f.retire.map(canonicalAt)])];
-      if (f.scopes) s.scopes = f.scopes as Scope[];
+      if (f.scopes) {
+        validateRecord({ scopes: f.scopes });
+        s.scopes = f.scopes as Scope[];
+      }
       if (f.chrome) s.chrome = f.chrome;
       if (f.shape !== undefined) s.shape = f.shape;
       if (f.attests) s.attests = f.attests;
@@ -268,8 +287,7 @@ export const passStage = defineCommand({
       if (f.lines) {
         if (s.kind !== "entity") throw new AthError("USAGE", "lines are staged on an entity pass");
         s.lines = [...(s.lines ?? []), ...f.lines];
-      } else if (s.kind === "entity" && (f.readings || f.scopes || f.retire || f.chrome || f.shape))
-        throw new AthError("USAGE", "an entity pass stages lines");
+      }
     }
     for (const l of a.line) {
       if (s.kind !== "entity") throw new AthError("USAGE", "--line stages a line on an entity pass");
@@ -292,10 +310,14 @@ export const passStage = defineCommand({
         body.cells = c;
       }
       if (!Object.keys(body).length) throw new AthError("USAGE", "--at needs --text, --cells or --tex");
-      s.readings = { ...(s.readings ?? {}), [canonicalAt(a.at)]: body };
+      const key = canonicalAt(a.at);
+      if (supplied.has(key)) throw new AthError("USAGE", `the file and --at both stage ${key}`);
+      s.readings = { ...(s.readings ?? {}), [key]: body };
     } else if (a.text !== undefined || a.cells !== undefined || a.tex !== undefined)
       throw new AthError("USAGE", "a body needs --at, its address");
     if (a.retire.length) s.retire = [...new Set([...(s.retire ?? []), ...a.retire.map(canonicalAt)])];
+    if (s.retire?.some((at) => Object.hasOwn(s.readings ?? {}, at)))
+      throw new AthError("USAGE", "a reading cannot be staged and retired together");
     if (a.attests.length) s.attests = [...new Set(a.attests)];
     if (a.shape !== undefined) s.shape = a.shape;
     if (a.note !== undefined) s.note = a.note;
@@ -377,6 +399,8 @@ export const passSign = defineCommand({
         view.format.class === "rendered"
           ? await readingCheck(record, view.format, new Parses(bytes), vw.vocab.vocab, accepted(rulingsOf(inst)), hash)
           : [];
+      // A read of a large source can take long enough for an outside editor to change the file.
+      if ((await fileHash(inst, hash)) !== s.against) throw new AthError("CONFLICT", "record changed during verification");
       const path = writeRecord(inst, hash, record);
       dropStaged(state, hash, a.id);
       return {
@@ -424,6 +448,31 @@ export const passAbandon = defineCommand({
   },
   text: (d, io) => io.out(`abandoned ${d.id} on ${d.subject}\n`),
 });
+
+/** Direct citation candidates only. A full graph check still decides binding, including indirect routes. */
+function preview(inst: Instance, prev: ReturnType<typeof ownRecord>, staged: StagedPass) {
+  const { record, problems } = applyStaged(prev, {}, staged, "", "");
+  const changes = changedReadings(prev, record);
+  const references: { entity: string; pred: string; pass?: string; anchor: string }[] = [];
+  if (changes.length) {
+    const impacted = new Map(changes.map((c) => [c.at, new Set([...c.removed, ...c.changed])]));
+    const subject = `ath://${staged.subject}`;
+    for (const entity of entityNames(inst))
+      for (const { line } of entityView(inst, entity) ?? [])
+        for (const { anchor } of line.ev ?? []) {
+          if (typeof anchor !== "string" || (anchor !== subject && !anchor.startsWith(`${subject}?`))) continue;
+          try {
+            const at = anchor.slice(subject.length + 1) || "whole";
+            const aspect = parseAddress(at).aspect;
+            const hits = impacted.get(scopeAt(at));
+            if (hits && (!aspect || hits.has(aspect))) references.push({ entity, pred: line.pred, pass: line.pass, anchor });
+          } catch {
+            /* Malformed anchors are reported by graph check. */
+          }
+        }
+  }
+  return { changes, references, problems };
+}
 
 export const passShow = defineCommand({
   meta: {
@@ -489,13 +538,24 @@ export const passShow = defineCommand({
       superseded: sup.has(id),
     }));
     const state = stateOf(ctx);
-    const open = openPasses(state, hash).map((id) => readStaged(state, hash, id) as unknown as Record<string, unknown>);
+    const open = openPasses(state, hash).map((id) => {
+      const staged = readStaged(state, hash, id);
+      return { ...staged, preview: preview(inst, r ?? null, staged) };
+    });
     return { data: { subject: hash, signed, open } };
   },
   text(d, io) {
     for (const p of d.signed)
       io.out(`${p.id}  ${p.by} / ${p.verify}  ${p.date}${p.superseded ? "  superseded" : `  answers for ${p.answers.length}`}\n`);
-    for (const o of d.open) io.out(`${o.id}  open by ${o.by} since ${o.opened}\n`);
+    for (const o of d.open) {
+      io.out(`${o.id}  open by ${o.by} since ${o.opened}\n`);
+      const v = o.preview as ReturnType<typeof preview> | undefined;
+      if (!v) continue;
+      for (const c of v.changes)
+        io.out(`  ${c.at}  removed: ${c.removed.join(", ") || "none"}  changed: ${c.changed.join(", ") || "none"}\n`);
+      for (const e of v.references) io.out(`  review ${e.entity} / ${e.pred} / ${e.pass} at ${e.anchor}\n`);
+      for (const m of v.problems) io.out(`  ${m}\n`);
+    }
   },
 });
 

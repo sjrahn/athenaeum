@@ -4,6 +4,7 @@
 // or split — an extension's record of a base's artifact holds only its own receipts and origins (§4.4).
 import { existsSync, mkdirSync, readdirSync, readFileSync, renameSync, rmSync } from "node:fs";
 import { dirname, join, relative, resolve } from "node:path";
+import { isDeepStrictEqual } from "node:util";
 import { AthError } from "@ath/kit/errors.ts";
 import { writeAtomic } from "@ath/kit/fs.ts";
 import { CONFIG_FILE } from "@ath/kit/root.ts";
@@ -125,7 +126,10 @@ export function recordView(i: Instance, hash: string): { record: RecordDoc; hold
 export function writeRecord(i: Instance, hash: string, r: RecordDoc): string {
   if (i.readonly) throw new AthError("CONFLICT", `${i.config.name} is a base and is read-only here`);
   const p = recordPath(i, hash);
-  writeAtomic(p, emitRecord(r));
+  const text = emitRecord(r);
+  const reopened = loadRecord(text, relative(i.root, p));
+  if (!isDeepStrictEqual(r, reopened)) throw new AthError("CONFLICT", "record would lose data on reload");
+  writeAtomic(p, text);
   return relative(i.root, p);
 }
 

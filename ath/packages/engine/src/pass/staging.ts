@@ -31,12 +31,18 @@ export interface StagedPass {
 }
 
 export const stagingDir = (state: string, subject: string) => join(state, "passes", subject);
-const file = (state: string, subject: string, id: string) => join(stagingDir(state, subject), `${id}.json`);
+const file = (state: string, subject: string, id: string) => {
+  if (!/^p[1-9]\d*$/.test(id) || !Number.isSafeInteger(Number(id.slice(1)))) throw new AthError("USAGE", "invalid pass id");
+  return join(stagingDir(state, subject), `${id}.json`);
+};
 
 export function readStaged(state: string, subject: string, id: string): StagedPass {
   const p = file(state, subject, id);
   if (!existsSync(p)) throw new AthError("NOT_FOUND", `no open pass ${id} on ${subject}`);
-  return JSON.parse(readFileSync(p, "utf8")) as StagedPass;
+  const staged = JSON.parse(readFileSync(p, "utf8")) as StagedPass;
+  if (staged.subject !== subject || staged.id !== id || staged.kind !== (/^[a-f0-9]{64}$/.test(subject) ? "record" : "entity"))
+    throw new AthError("CONFLICT", "staging identity does not match its path");
+  return staged;
 }
 
 export function writeStaged(state: string, s: StagedPass): void {

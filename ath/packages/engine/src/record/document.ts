@@ -8,7 +8,8 @@
 // a key the grammar lacks, and both `readings` and `scopes`.
 import { byCodePoint } from "@ath/kit/canonical.ts";
 import { AthError } from "@ath/kit/errors.ts";
-import { ASPECTS, type Aspect, compareAt } from "../address/address.ts";
+import { parseDocument } from "yaml";
+import { ASPECTS, type Aspect, canonicalAt, compareAt } from "../address/address.ts";
 
 export type J = Record<string, unknown>;
 
@@ -74,7 +75,7 @@ export function plainOk(v: string, flow: boolean): boolean {
   return (
     /^[A-Za-z]/.test(v) &&
     // biome-ignore lint/suspicious/noControlCharactersInRegex: control characters are what this refuses
-    !/[\u0000-\u001f\u007f\u0085\u2028\u2029]/.test(v) &&
+    !/[\u0000-\u001f\u007f-\u009f\u2028\u2029]/.test(v) &&
     !/: | #|:$/.test(v) &&
     !/\s$/.test(v) &&
     !KEYWORD.test(v) &&
@@ -82,9 +83,13 @@ export function plainOk(v: string, flow: boolean): boolean {
   );
 }
 
+const quote = (v: string): string =>
+  JSON.stringify(v).replace(/[\x7f-\x9f\u2028\u2029]/g, (c) => `\\u${c.charCodeAt(0).toString(16).padStart(4, "0")}`);
+
 const scalar = (v: unknown, flow = false): string => {
-  if (typeof v === "string") return plainOk(v, flow) ? v : JSON.stringify(v);
+  if (typeof v === "string") return plainOk(v, flow) ? v : quote(v);
   if (v === null) return "null";
+  if (typeof v === "number" && !Number.isFinite(v)) throw new AthError("CONFLICT", "non-finite number in record");
   if (typeof v === "number" || typeof v === "boolean") return JSON.stringify(v);
   throw new AthError("INTERNAL", `record: cannot write ${typeof v} as a scalar`);
 };
@@ -103,7 +108,12 @@ export function flow(v: unknown): string {
 /** Whether a multi-line string is faithfully a literal block (`|-`): its first line non-blank and unindented, no
  * trailing newline or trailing blanks on a line, no carriage return or other break YAML would fold. */
 const literalOk = (v: string): boolean =>
-  v.includes("\n") && /^\S/.test(v) && !v.endsWith("\n") && !/[\r\u0085\u2028\u2029]/.test(v) && !/[ \t]\n|[ \t]$/.test(v);
+  v.includes("\n") &&
+  /^\S/.test(v) &&
+  !v.endsWith("\n") &&
+  // biome-ignore lint/suspicious/noControlCharactersInRegex: a literal block must preserve its bytes
+  !/[\x00-\x09\x0b-\x1f\x7f-\x9f\u2028\u2029]/.test(v) &&
+  !/[ \t]\n|[ \t]$/.test(v);
 
 /** One `key: value` line in block context, a multi-line string as a literal block. */
 function entry(key: string, v: unknown, ind: string): string {
@@ -194,13 +204,36 @@ function checkBody(o: J, where: string, refuse: (m: string) => never): void {
 function checkScope(s: unknown, where: string, refuse: (m: string) => never): void {
   if (!isObj(s)) refuse(`${where}: a scope is a mapping`);
   const sc = s as J;
-  if (!(typeof sc.form === "string" || isStrList(sc.form))) refuse(`${where}: \`form\` names a form or a list of forms`);
+  if (!((typeof sc.form === "string" && sc.form.length) || (isStrList(sc.form) && sc.form.length && sc.form.every(Boolean))))
+    refuse(`${where}: \`form\` names a form or a list of forms`);
   if (typeof sc.at !== "string") refuse(`${where}: \`at\` is an address`);
   checkBody(sc, `${where} ${sc.at}`, refuse);
   if (sc.scopes !== undefined) {
-    if (!Array.isArray(sc.scopes)) refuse(`${where} ${sc.at}: \`scopes\` is a list`);
+    if (!Array.isArray(sc.scopes) || !sc.scopes.length) refuse(`${where} ${sc.at}: \`scopes\` is a list`);
     for (const [i, c] of (sc.scopes as unknown[]).entries()) checkScope(c, `${where} ${sc.at} > ${i}`, refuse);
   }
+}
+
+/** Parse a single, unambiguous YAML mapping. Detect repeated string keys before a JS object can hide them. */
+export function parseInput(text: string): unknown {
+  const doc = parseDocument(text, { version: "1.2", stringKeys: true, uniqueKeys: true, logLevel: "error", strict: true });
+  const error = doc.errors[0] ?? doc.warnings[0];
+  if (error) throw error;
+  return doc.toJS({ maxAliasCount: 0 });
+}
+
+/** Small edits always use the strict loader. On a large projection the native decoder is enough
+ * only if re-emission reproduces every byte, including every key. Anything else takes the strict path. */
+function parseRecord(text: string): unknown {
+  if (text.length > 2048 && text.startsWith("intrinsics:\n")) {
+    try {
+      const fast = Bun.YAML.parse(text) as RecordDoc;
+      if (emitRecord(fast) === text) return fast;
+    } catch {
+      // Report the strict decoder's diagnostic.
+    }
+  }
+  return parseInput(text);
 }
 
 /** Parse a record, refusing what the grammar lacks (§8.2.2). Field types are the vocabulary's to check (§17). */
@@ -210,28 +243,49 @@ export function loadRecord(text: string, where = "record"): RecordDoc {
   };
   let doc: unknown;
   try {
-    doc = Bun.YAML.parse(text);
+    doc = parseRecord(text);
   } catch (e) {
     return refuse(`does not parse: ${(e as Error).message}`);
   }
+  return validateRecord(doc, refuse);
+}
+
+export function validateRecord(
+  doc: unknown,
+  refuse: (m: string) => never = (m) => {
+    throw new AthError("CONFLICT", m);
+  },
+): RecordDoc {
   if (!isObj(doc)) return refuse("a record is a mapping");
   for (const k of Object.keys(doc)) if (!(RECORD_KEYS as readonly string[]).includes(k)) refuse(`\`${k}\` is not a key of a record`);
   if (doc.intrinsics !== undefined && !isObj(doc.intrinsics)) refuse("`intrinsics` is a mapping");
   if (doc.readings !== undefined && doc.scopes !== undefined) refuse("a record holds `readings` or `scopes`, never both");
   for (const k of ["receipts", "origins", "chrome"] as const)
     if (doc[k] !== undefined && !(Array.isArray(doc[k]) && (doc[k] as unknown[]).every(isObj))) refuse(`\`${k}\` is a list of mappings`);
-  for (const [i, rc] of ((doc.receipts as J[] | undefined) ?? []).entries())
+  for (const [i, rc] of ((doc.receipts as J[] | undefined) ?? []).entries()) {
+    for (const k of Object.keys(rc)) if (!(RECEIPT_KEYS as readonly string[]).includes(k)) refuse(`unknown receipt key: ${k}`);
     for (const k of RECEIPT_KEYS) if (typeof rc[k] !== "string") refuse(`receipts[${i}]: \`${k}\` is a string`);
+  }
   if (doc.shape !== undefined && typeof doc.shape !== "string") refuse("`shape` names a shape");
   if (doc.passes !== undefined) {
     if (!isObj(doc.passes)) refuse("`passes` maps pass ids to passes");
     for (const [id, p] of Object.entries(doc.passes as J)) {
-      if (!/^p[1-9]\d*$/.test(id)) refuse(`passes: '${id}' is not a pass id (p<n>)`);
+      if (!/^p[1-9]\d*$/.test(id) || !Number.isSafeInteger(Number(id.slice(1)))) refuse(`passes: '${id}' is not a pass id (p<n>)`);
       if (!isObj(p)) refuse(`passes.${id} is a mapping`);
       for (const k of Object.keys(p as J))
         if (!(PASS_KEYS as readonly string[]).includes(k)) refuse(`passes.${id}: \`${k}\` is not a key of a pass`);
       for (const k of ["by", "verify", "vocab", "date"]) if (typeof (p as J)[k] !== "string") refuse(`passes.${id}: \`${k}\` is required`);
       const pp = p as J;
+      if (pp.note !== undefined && typeof pp.note !== "string") refuse(`${id}: note must be a string`);
+      if (!(pp.by as string).trim() || !(pp.verify as string).trim() || pp.by === pp.verify)
+        refuse(`${id}: expected distinct author and verifier`);
+      if (!/^b3:[0-9a-f]{16}$/.test(String(pp.vocab))) refuse(`${id}: malformed vocabulary pin`);
+      if (
+        !/^\d{4}-\d\d-\d\d$/.test(String(pp.date)) ||
+        !Number.isFinite(Date.parse(String(pp.date))) ||
+        new Date(String(pp.date)).toISOString().slice(0, 10) !== pp.date
+      )
+        refuse(`${id}: expected calendar date`);
       if (pp.over !== undefined && !isStrList(pp.over)) refuse(`passes.${id}: \`over\` is a list`);
       if (pp.attests !== undefined && !(isStrList(pp.attests) && pp.attests.every((a) => a === "readings" || a === "structure")))
         refuse(`passes.${id}: \`attests\` lists \`readings\` and \`structure\``);
@@ -239,14 +293,20 @@ export function loadRecord(text: string, where = "record"): RecordDoc {
   }
   if (doc.readings !== undefined) {
     if (!isObj(doc.readings)) refuse("`readings` maps addresses to readings");
+    const seen = new Set<string>();
+    if (!Object.keys(doc.readings as J).length) refuse("readings must not be empty");
     for (const [at, r] of Object.entries(doc.readings as J)) {
+      const key = canonicalAt(at);
+      if (seen.has(key)) refuse(`duplicate reading address: ${key}`);
+      seen.add(key);
       if (!isObj(r)) refuse(`readings.${at} is a mapping`);
       for (const k of Object.keys(r as J)) if (!ASPECTS.includes(k as Aspect)) refuse(`readings.${at}: \`${k}\` is not an aspect`);
+      if (!Object.keys(r as J).length) refuse(`missing reading at ${at}`);
       checkBody(r as J, `readings.${at}`, refuse);
     }
   }
   if (doc.scopes !== undefined) {
-    if (!Array.isArray(doc.scopes)) refuse("`scopes` is a list");
+    if (!Array.isArray(doc.scopes) || !doc.scopes.length) refuse("`scopes` is a list");
     for (const [i, s] of (doc.scopes as unknown[]).entries()) checkScope(s, `scopes[${i}]`, refuse);
   }
   return doc as unknown as RecordDoc;

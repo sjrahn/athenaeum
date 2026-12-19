@@ -40,7 +40,7 @@ export async function invoke(o: InvokeOpts): Promise<{ envelope: Envelope; exit:
     return { envelope: errEnvelope(cmd, err, performance.now() - started), exit: err.exit };
   };
   const r = o.registry.resolve([key]);
-  if (!r || r.consumed !== 1 || !visible(r.def, o.caller)) return fail(new AthError("USAGE", `unknown verb '${o.verb}'`));
+  if (r?.consumed !== 1 || !visible(r.def, o.caller)) return fail(new AthError("USAGE", `unknown verb '${o.verb}'`));
   const def = r.def;
   const cmd = def.contract.key;
   const host = hostPaths(o.env);

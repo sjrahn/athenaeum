@@ -23,9 +23,14 @@ export function fsyncDir(dir: string): void {
 export function writeTemp(path: string, data: string | Uint8Array, mode = 0o644): string {
   mkdirSync(dirname(path), { recursive: true });
   const tmp = tempBeside(path);
-  const fd = openSync(tmp, "w", mode);
+  const fd = openSync(tmp, "wx", mode);
   try {
-    writeSync(fd, typeof data === "string" ? Buffer.from(data) : data);
+    const bytes = typeof data === "string" ? Buffer.from(data) : data;
+    for (let offset = 0; offset < bytes.length; ) {
+      const n = writeSync(fd, bytes, offset, bytes.length - offset);
+      if (n === 0) throw new Error("short write of atomic candidate");
+      offset += n;
+    }
     fsyncSync(fd);
   } catch (e) {
     closeSync(fd);
@@ -38,7 +43,12 @@ export function writeTemp(path: string, data: string | Uint8Array, mode = 0o644)
 
 export function writeAtomic(path: string, data: string | Uint8Array, mode = 0o644): void {
   const tmp = writeTemp(path, data, mode);
-  renameSync(tmp, path);
+  try {
+    renameSync(tmp, path);
+  } catch (e) {
+    rmSync(tmp, { force: true });
+    throw e;
+  }
   fsyncDir(dirname(path));
 }
 
