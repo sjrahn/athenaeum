@@ -120,16 +120,16 @@ export function resolver(
     },
     async extractTo(source, hash, path, sink) {
       const mime = recordView(inst, hash)?.record.intrinsics?.mime;
-      const format = formatOf(
+      const actual =
         typeof mime === "string"
           ? mime
-          : sniffMime(source.read(0, Math.min(source.size, 65536)), containers().get(hash)?.[0]?.path.split("/").pop()),
-      );
+          : sniffMime(source.read(0, Math.min(source.size, 65536)), containers().get(hash)?.[0]?.path.split("/").pop());
+      const format = formatOf(actual);
       if (format.name === "html") return htmlAssetTo(source, path, sink);
       if (format.name === "mbox") return mboxMemberTo(source, path, sink);
       if (["zip", "epub", "ooxml"].includes(format.name)) return zipMemberTo(source, path, sink);
       if (format.name === "media" && format.fromSource) {
-        const tracks = await format.fromSource(source, typeof mime === "string" ? mime : "video/mp4");
+        const tracks = await format.fromSource(source, actual);
         if (tracks) {
           const track = tracks.constituents?.find((x) => x.path === path);
           if (!track) return false;

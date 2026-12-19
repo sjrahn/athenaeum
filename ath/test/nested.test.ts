@@ -155,7 +155,7 @@ describe("nested assets", () => {
     const [outerH, notesH] = await Promise.all([blake3Hex(outer), blake3Hex(new TextEncoder().encode("not an archive at all\n"))]);
     const at = (h: string) => join(root, "corpus/records", h.slice(0, 2), `${h}.yaml`);
     const good = readFileSync(at(outerH), "utf8");
-    writeFileSync(at(outerH), good.replace("zip.intrinsics@4", "zip.intrinsics@1"));
+    writeFileSync(at(outerH), good.replace("zip.intrinsics@5", "zip.intrinsics@1"));
     // a record that says a zip, of bytes that are none: its reader fails, sorted before the good one or after
     const doc = loadRecord(readFileSync(at(notesH), "utf8"));
     writeFileSync(at(notesH), emitRecord({ ...doc, intrinsics: { op: "zip.intrinsics@1", mime: "application/zip", bytes: 22 } }));

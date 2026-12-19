@@ -1,14 +1,17 @@
 // media.ts — what a recording is, from its own structures (spec §10.2, §10.3): an ISO base media file (MP4,
 // QuickTime, 3GPP, M4A) gives its duration and its tracks, each a part with its codec, its frame size and rate or
 // its channels and sample rate, its duration, and the BLAKE3 of its samples in decode order; an MPEG audio, ADTS,
-// Ogg Opus or IVF stream gives the same of its one stream; a raw elementary stream gives its codec. Parsed here, by
-// this code, so the op's output is a function of the bytes and its version is ours (§10.5.5).
+// Ogg Opus, Vorbis, WAVE, FLAC, CAF or IVF stream describes its own clock. WebM indexes encoded frames by track.
+// A raw elementary stream gives its codec. This module reads the structures so that the op's output depends
+// only on the bytes and its version (§10.5.5).
 import { AthError } from "@ath/kit/errors.ts";
 import { type ByteSource, bytesSource, oneBuffer } from "@ath/kit/fs.ts";
 import { blake3Stream } from "@ath/kit/hash.ts";
 import type { Constituent, IntrinsicsResult, J } from "../format.ts";
 import { audioEntry } from "./audio-entry.ts";
 import { type Box, boxes, child, children, indexedMovie, str4, top, u16, u32, u64, version } from "./bmff.ts";
+import { sound } from "./sound.ts";
+import { webm } from "./webm.ts";
 
 const us = (x: number) => Math.round(x * 1e6) / 1e6;
 const gcd = (a: number, b: number): number => (b ? gcd(b, a % b) : a);
@@ -207,7 +210,10 @@ export function movieIndex(src: ByteSource): Uint8Array | null | undefined {
   return moov;
 }
 
-export async function mediaFromSource(src: ByteSource): Promise<IntrinsicsResult | null> {
+export async function mediaFromSource(src: ByteSource, mime = ""): Promise<IntrinsicsResult | null> {
+  if (mime === "video/webm") return webm(src);
+  const facts = sound(src, mime);
+  if (facts) return { facts };
   const moov = movieIndex(src);
   if (moov === null) return null;
   return moov ? isoMedia(moov, src) : { facts: {} };
@@ -326,6 +332,10 @@ function ivf(b: Uint8Array): J {
 }
 
 export async function mediaIntrinsics(b: Uint8Array, mime: string): Promise<IntrinsicsResult> {
+  const source = bytesSource(b);
+  if (mime === "video/webm") return webm(source);
+  const single = sound(source, mime);
+  if (single) return { facts: single };
   if (indexedMovie(b)) return isoMedia(b);
   switch (mime) {
     case "audio/mpeg":

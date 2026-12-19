@@ -36,16 +36,35 @@ under the host's private cache directory. Their deletion only makes the next loo
 ## Resolving a recording
 
 For timed local output and the media integration tests, put FFmpeg and ffprobe on PATH.
-The build needs libx264, AAC and PCM s16le support. The CLI can inspect metadata without them.
+The build needs libx264, AAC and PCM s16le support. The synthetic WebM and sound tests
+also use libvpx, libopus, FLAC, Vorbis and the CAF muxer. Metadata and raw track reads
+work without FFmpeg.
 
 Run `bin/ath sweep --stale` to list older records before using `bin/ath sweep` to refresh them.
-Media reader version 2 and container reader version 4 include QuickTime recordings that
+Media reader version 3 and container reader version 5 include QuickTime recordings that
 begin with `wide` and `mdat`. The audio parser reads extended sound descriptions and
 AAC decoder settings. For interoperability, compare channel counts and sample rates
 with ffprobe. The corresponding FFmpeg reference implementations are the
 [MOV reader](https://ffmpeg.org/doxygen/trunk/mov_8c_source.html)
 and [MPEG-4 audio parser](https://ffmpeg.org/doxygen/trunk/mpeg4audio_8c_source.html).
 A stored audio track can still require a decoder that the local FFmpeg build lacks.
+
+For WebM, use the zero-based index in the returned track list. Track numbers in the
+file can be sparse. Raw output concatenates the encoded frames after stripping block
+and lace headers. Reopening the original and selecting a time interval is the way to
+play it. Declared frame rates are descriptive. Measured timestamps govern rendering.
+The reader handles one WebM segment, including open clusters, and rejects encrypted
+or otherwise transformed track payloads. See the [EBML rules](https://www.rfc-editor.org/rfc/rfc8794.html)
+and [Matroska blocks and lacing](https://www.rfc-editor.org/rfc/rfc9559.html#section-10).
+
+Use `?t=0,1` for a single-stream audio file. The parser reads
+[RIFF WAVE](https://learn.microsoft.com/en-us/windows/win32/xaudio2/resource-interchange-file-format--riff-),
+[FLAC](https://www.rfc-editor.org/rfc/rfc9639.html), a single
+[Ogg Vorbis stream](https://xiph.org/vorbis/doc/Vorbis_I_spec.html) and
+[Core Audio files](https://developer.apple.com/library/archive/documentation/MusicAudio/Reference/CAFSpec/CAF_spec/CAF_spec.html).
+In a CAF packet table, the valid frames use the audio description's sample rate.
+A decoder can choose a different sample rate. For playback comparisons, use elapsed
+time and the output's own measured clock. An absent duration stays unknown.
 
 ```sh
 bin/ath --json resolve 'ath://<full-hash>?path=1' --out samples.raw

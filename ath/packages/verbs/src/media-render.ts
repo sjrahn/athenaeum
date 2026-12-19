@@ -43,7 +43,7 @@ export function mediaPlan(intrinsics: Intrinsics, r: Region) {
       if (tracks.some((x) => x.type === type)) throw new AthError("USAGE", `multiple ${type} tracks: select one with path=N`);
       tracks.push({ path: part.path, type });
     }
-  } else if (["audio/mp4", "video/mp4", "video/quicktime", "video/3gpp"].includes(String(intrinsics.mime))) {
+  } else if (["audio/mp4", "video/mp4", "video/quicktime", "video/3gpp", "video/webm"].includes(String(intrinsics.mime))) {
     throw new AthError("CONFLICT", "the recording has no indexed tracks");
   } else if (/^(audio|video)\//.test(String(intrinsics.mime))) {
     tracks.push({ path: "0", type: String(intrinsics.mime).startsWith("audio/") ? "audio" : "video" });
@@ -108,7 +108,7 @@ export async function renderMedia(bytes: Uint8Array | ByteSource, intrinsics: In
         "-protocol_whitelist",
         "file",
         "-format_whitelist",
-        "mov,mp3,aac,ogg,ivf,h264,hevc,wav,matroska,webm,flac",
+        "mov,mp3,aac,ogg,ivf,h264,hevc,wav,matroska,webm,flac,caf",
         "-noautorotate",
         "-i",
         source,

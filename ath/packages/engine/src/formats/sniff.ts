@@ -2,7 +2,10 @@
 // zip told apart by its entries, an ISO base media file by its brand, a message and a mailbox by their header lines,
 // JSON by parsing. Where no signature decides, the extension of the name it arrived under may name a text format;
 // what nothing names is application/octet-stream.
+
 import { quickTimeWide } from "./media/bmff.ts";
+import { vorbisHeader } from "./media/sound.ts";
+import { isWebm } from "./media/webm.ts";
 import { readCentralDirectory } from "./zip/roster.ts";
 
 const text = (b: Uint8Array, n = 512): string => new TextDecoder("latin1").decode(b.subarray(0, n));
@@ -148,7 +151,14 @@ export function sniffMime(bytes: Uint8Array, name = ""): string {
     text(b.subarray(4, 4 + b[3]!), 64).includes("OSMHeader")
   )
     return "application/x-osm+pbf";
-  if (starts([0x4f, 0x67, 0x67, 0x53])) return text(b.subarray(0, 512), 512).includes("OpusHead") ? "audio/opus" : "application/ogg";
+  if (isWebm(b)) return "video/webm";
+  if (starts([0x52, 0x49, 0x46, 0x46]) && starts([0x57, 0x41, 0x56, 0x45], 8)) return "audio/wav";
+  if (starts([0x66, 0x4c, 0x61, 0x43]) && b.length >= 8 && (b[4]! & 127) === 0 && starts([0, 0, 34], 5)) return "audio/flac";
+  if (starts([0x63, 0x61, 0x66, 0x66, 0, 1]) && starts([0x64, 0x65, 0x73, 0x63], 8)) return "audio/x-caf";
+  if (starts([0x4f, 0x67, 0x67, 0x53])) {
+    if (vorbisHeader(b)) return "audio/ogg";
+    return text(b.subarray(0, 512), 512).includes("OpusHead") ? "audio/opus" : "application/ogg";
+  }
   if (starts([0x49, 0x44, 0x33]) || (b[0] === 0xff && (b[1]! & 0xf6) === 0xf2)) return "audio/mpeg";
   if (b[0] === 0xff && (b[1]! & 0xf6) === 0xf0) return "audio/aac";
   if (starts([0x44, 0x4b, 0x49, 0x46])) return text(b.subarray(8, 12), 4) === "AV01" ? "video/av1" : "video/x-ivf";
