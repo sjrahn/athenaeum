@@ -31,29 +31,19 @@ import { renderMedia } from "./media-render.ts";
 import { openSites } from "./sites.ts";
 
 /** A site as a route: the local store always looked in; another only where the index believes it holds the hash; an
- * observed tree by the paths the index has for the hash. */
+ * observed tree by its current published paths, checked against the store marker. */
 function readable(site: Site, index: CustodyIndex): Readable | null {
   const d = site.driver;
   if (!d) return null;
   const { id, name, tags } = site.decl;
   const held = (h: string) => index.copies(h).some((c) => c.store === id && c.state !== "missing");
-  if (d.root && site.decl.role === "observed") {
-    const root = d.root;
+  if (site.decl.role === "observed") {
     return {
       id,
       name,
       tags,
-      paths(t, h) {
-        return t === "artifacts" ? index.observed({ store: id, hash: h }).map((o) => join(root, o.path)) : [];
-      },
-      async get(t, h) {
-        if (t !== "artifacts") return null;
-        for (const o of index.observed({ store: id, hash: h })) {
-          const p = join(root, o.path);
-          if (existsSync(p)) return new Uint8Array(readFileSync(p));
-        }
-        return null;
-      },
+      paths: (t, h) => (t === "artifacts" ? (d.observedPaths?.(h) ?? []) : []),
+      get: (t, h) => d.get(t, h),
     };
   }
   return {

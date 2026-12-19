@@ -156,10 +156,15 @@ export const custodyInventory = defineCommand({
   },
   contract: defineContract({
     key: "custody-inventory",
-    args: z.object({ store: z.string().optional() }),
-    argv: { positionals: [{ name: "store", help: "one store (default: every one this host reaches)" }] },
+    args: z.object({ store: z.string().optional(), full: z.boolean().default(false) }),
+    argv: {
+      flags: { full: { type: "boolean", help: "re-read even an unchanged scanner manifest" } },
+      positionals: [{ name: "store", help: "one store (default: every one this host reaches)" }],
+    },
     data: z.object({
-      stores: z.array(z.object({ store: z.string(), present: z.number(), missing: z.number(), receipts: z.number() })),
+      stores: z.array(
+        z.object({ store: z.string(), present: z.number(), missing: z.number(), receipts: z.number(), reused: z.boolean().optional() }),
+      ),
       unreachable: z.array(z.string()),
     }),
   }),
@@ -168,14 +173,17 @@ export const custodyInventory = defineCommand({
     try {
       const { sites, unreachable } = await chosen(s, a.store);
       const stores = [];
-      for (const site of sites) stores.push({ store: site.decl.name, ...(await inventory(site, s.index, receiptOf)) });
+      for (const site of sites) stores.push({ store: site.decl.name, ...(await inventory(site, s.index, receiptOf, undefined, a.full)) });
       return { data: { stores, unreachable } };
     } finally {
       s.close();
     }
   },
   text(d, io) {
-    for (const x of d.stores) io.out(`${x.store.padEnd(12)} ${x.present} present, ${x.missing} missing, ${x.receipts} receipts found\n`);
+    for (const x of d.stores)
+      io.out(
+        `${x.store.padEnd(12)} ${x.present} present, ${x.missing} missing, ${x.receipts} receipts found${x.reused ? " (same scanner publication)" : ""}\n`,
+      );
     for (const u of d.unreachable) io.out(`${u.padEnd(12)} unreachable, skipped\n`);
   },
 });

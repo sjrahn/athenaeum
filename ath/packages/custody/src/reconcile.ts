@@ -373,22 +373,48 @@ export async function inventory(
   index: CustodyIndex,
   receiptOf: (bytes: Uint8Array) => ReceiptRow | null,
   hashOf: (bytes: Uint8Array) => Promise<string> = blake3Hex,
-): Promise<{ present: number; missing: number; receipts: number }> {
+  full = false,
+): Promise<{ present: number; missing: number; receipts: number; reused?: boolean }> {
   if (!site.driver) throw new AthError("EXTERNAL", `${site.decl.name} is not reachable from this host`);
   const d = site.driver;
   const id = site.decl.id;
   if (d.observed) {
-    // an observed tree holds no testimony, and may hold millions of files: its rows go to the index as they are read,
-    // and its copies are reconciled there
+    // A scanner publishes a complete SQLite snapshot by rename. A generation
+    // alone cannot identify a rebuilt manifest, and there is no deletion log.
+    const stamp = d.observedStamp?.();
+    const key = `manifest:${id}`;
+    if (stamp === null || !(await d.available())) throw new AthError("EXTERNAL", `${site.decl.name}: scanner manifest unavailable`);
+    const generation = d.manifest?.()?.generation;
+    if (!generation) throw new AthError("EXTERNAL", `${site.decl.name}: no completed scanner generation`);
+    const token = stamp ? `${stamp}:${generation}` : null;
+    const check = () => {
+      if (d.observedStamp?.() !== stamp) throw new AthError("EXTERNAL", `${site.decl.name}: scanner publication changed during inventory`);
+    };
+    if (token && !full) {
+      const entry = index.db.query<{ value: string }, [string]>("SELECT value FROM meta WHERE key = ?").get(key)?.value;
+      const prefix = `${token}:`;
+      if (entry?.startsWith(prefix)) {
+        const present = Number(entry.slice(prefix.length));
+        if (Number.isSafeInteger(present) && present >= 0) {
+          check();
+          return { present, missing: 0, receipts: 0, reused: true };
+        }
+      }
+    }
     const files = d.observed();
-    const generation = d.manifest?.()?.generation ?? 0;
-    index.putObserved(
-      id,
-      (function* () {
-        for (const f of files) yield { path: f.path, hash: f.hash, size: f.size, mtime: f.mtime, generation: f.generation };
-      })(),
-    );
-    return { ...index.claimObserved(id, generation), receipts: 0 };
+    return index.db.transaction(() => {
+      index.putObserved(
+        id,
+        (function* () {
+          for (const f of files) yield { path: f.path, hash: f.hash, size: f.size, mtime: f.mtime, generation: f.generation };
+        })(),
+      );
+      const result = index.claimObserved(id, generation);
+      check();
+      if (token) index.db.run("INSERT OR REPLACE INTO meta (key,value) VALUES (?,?)", [key, `${token}:${result.present}`]);
+      else index.db.run("DELETE FROM meta WHERE key=?", [key]);
+      return { ...result, receipts: 0 };
+    })();
   }
   // Finish all store I/O before beginning the SQLite transaction. A disappearing
   // testimony or disconnected remote must leave the previous generation intact.

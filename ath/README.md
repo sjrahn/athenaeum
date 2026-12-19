@@ -143,6 +143,22 @@ While it runs, a verb that writes the custody index (`ingest`, `custody inventor
 without it, the verb runs in the calling process under the index lock. A store's bandwidth on this host is its
 `bwlimit` in `access.yaml` (`bwlimit: 10MB/s`).
 
+### Recovering inventory
+
+Run `ath custody inventory` to refresh reachable stores. Check the list of unreachable stores first.
+On a disconnected drive, reconnect the expected volume and confirm its store ID with `ath store list`.
+For an observed tree, check for both `.athenaeum/store.yaml` and the published `manifest.sqlite`.
+If the scanner was interrupted, run the scanner again on the host that owns the files.
+An earlier inventory remains available until a complete replacement commits.
+
+An unchanged scanner publication can reuse the host index. A missing cursor or a new publication
+triggers a full read including deletions. Use `ath custody inventory NAME --full` to force a fresh read.
+Managed stores always list their files. Inventory tells you what the store reports.
+Run `ath custody verify NAME` to hash the copies, then `ath custody status` and `ath custody plan`.
+Check the proposed copies and any outstanding policy requirements before running `ath custody reconcile`.
+After convergence the next plan should have no actions. A disconnected store, an unresolved digest
+failure, or a policy that needs another physical disk requires attention.
+
 ## Conventions
 
 Global flags come before the verb's words: `ath --json --root PATH --profile P --now ISO <words> [args]`. Exit codes:

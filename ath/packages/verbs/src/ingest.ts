@@ -82,9 +82,14 @@ export const ingestCommand = defineCommand({
     // the policies confining what the labels select to stores the local one is not
     const confining = (l: Labels) =>
       sites.policies.filter((p) => p.confine && applies(p, l) && !tagsMatch(sites.localDecl.tags, p.confine)).map((p) => p.name);
-    const observedTree = (f: string) => {
+    const observedTree = async (f: string) => {
       for (const site of sites.sites)
-        if (site.decl.role === "observed" && site.driver?.root && f.startsWith(site.driver.root.replace(/\/$/, "") + sep))
+        if (
+          site.decl.role === "observed" &&
+          site.driver?.root &&
+          f.startsWith(site.driver.root.replace(/\/$/, "") + sep) &&
+          (await site.driver.available())
+        )
           return { site, root: site.driver.root, rel: relative(site.driver.root, f).split(sep).join("/") };
       return null;
     };
@@ -119,7 +124,7 @@ export const ingestCommand = defineCommand({
           bytes: new Uint8Array(readFileSync(p)),
         }));
         // a file of an observed tree: what the scanner's published manifest observed of it, when it is still these bytes
-        const tree = observedTree(f);
+        const tree = await observedTree(f);
         if (tree) {
           const manifestDir = join(tree.root, ".athenaeum");
           const o = existsSync(join(manifestDir, "manifest.sqlite")) ? observationOf(manifestDir, tree.rel) : null;

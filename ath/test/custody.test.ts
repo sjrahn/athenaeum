@@ -4,8 +4,20 @@
 // the policies hold without the copy; `custody remove`, the owner's; confinement refusing an ingest; an observed tree
 // inventoried from the scanner's manifest, a file of it ingested by hardlink with the scanner's testimony kept; and a
 // deleted index rebuilt by inventory, receipts and all.
+import { Database } from "bun:sqlite";
 import { afterAll, beforeAll, describe, expect, test } from "bun:test";
-import { chmodSync, existsSync, mkdirSync, readdirSync, readFileSync, rmSync, statSync, writeFileSync } from "node:fs";
+import {
+  chmodSync,
+  existsSync,
+  mkdirSync,
+  readdirSync,
+  readFileSync,
+  renameSync,
+  rmSync,
+  statSync,
+  symlinkSync,
+  writeFileSync,
+} from "node:fs";
 import { join } from "node:path";
 import {
   type CopyView,
@@ -301,10 +313,12 @@ describe("custody", () => {
     writeFileSync(join(tree, "2026", "trip.txt"), "a day by the lake\n");
     writeFileSync(join(tree, "2026", "other.txt"), "not yet ingested\n");
     await scan({ root: tree, manifestDir: join(tree, ".athenaeum"), factory: blake3Factory, log: new Logger("quiet"), concurrency: 2 });
-    await a.ok(["store", "add", "photos", "--role", "observed", "--path", tree, "--link", "hardlink"]);
+    const photos = await a.ok(["store", "add", "photos", "--role", "observed", "--path", tree, "--link", "hardlink"]);
     expect(existsSync(join(tree, ".athenaeum", "store.yaml"))).toBe(true);
     const inv = await a.ok(["custody", "inventory", "photos"]);
     expect(inv.stores[0]).toMatchObject({ store: "photos", present: 2, missing: 0 });
+    expect((await a.ok(["custody", "inventory", "photos"])).stores[0]).toMatchObject({ present: 2, missing: 0, reused: true });
+    expect((await a.ok(["custody", "inventory", "photos", "--full"])).stores[0]).toEqual(inv.stores[0]);
     const ing = await a.ok(["ingest", join(tree, "2026", "trip.txt")]);
     const r = ing.results[0];
     expect(r.placed).toBe("hardlink");
@@ -338,7 +352,7 @@ describe("custody", () => {
       { store: "photos", path: "2026/trip.txt", link: expect.stringContaining("hardlink") },
     ]);
     // a hash is looked up in the manifest, not read from the whole tree
-    const d = observedDriver(decl("photos", [], "observed"), tree);
+    const d = observedDriver({ ...decl("photos", [], "observed"), id: photos.id }, tree);
     expect(await d.has("artifacts", r.hash)).toBe(true);
     expect(await d.has("artifacts", "0".repeat(64))).toBe(false);
     expect(new TextDecoder().decode((await d.get("artifacts", r.hash))!)).toBe("a day by the lake\n");
@@ -710,5 +724,89 @@ test("inventory publishes one generation after all reads and database writes suc
     expect(index.copies(h)).toEqual([expect.objectContaining({ state: "missing", generation: 2 })]);
   } finally {
     index.close();
+  }
+});
+
+test("only complete scanner publications can change observed custody and their index cursor", async () => {
+  const a = await host();
+  const tree = join(a.h, "camera");
+  const manifestDir = join(tree, ".athenaeum");
+  const manifest = join(manifestDir, "manifest.sqlite");
+  const mark = join(manifestDir, "store.yaml");
+  const first = join(tree, "first.txt");
+  const normal = () => scan({ root: tree, manifestDir, factory: blake3Factory, log: new Logger("quiet"), concurrency: 1 });
+  mkdirSync(tree);
+  writeFileSync(first, "one");
+  const hash = await blake3Hex(new TextEncoder().encode("one"));
+  await normal();
+  const { id } = await a.ok(["store", "add", "camera", "--role", "observed", "--path", tree]);
+  const camera = { ...decl("camera", [], "observed"), id };
+  const d = observedDriver(camera, tree);
+  const idx = openIndex(join(a.h, "test-inventory.sqlite"));
+  const load = (driver = d) => inventory({ decl: camera, driver }, idx, () => null);
+  const noRead = {
+    ...d,
+    observed: () => {
+      throw new Error("rescanned");
+    },
+  };
+  const edit = (...sql: string[]) => {
+    const db = new Database(manifest);
+    try {
+      for (const q of sql) db.run(q);
+    } finally {
+      db.close();
+    }
+  };
+  try {
+    expect(await load()).toEqual({ present: 1, missing: 0, receipts: 0 });
+    expect((await load(noRead)).reused).toBe(true);
+    idx.db.run("DELETE FROM meta WHERE key LIKE 'manifest:%'");
+    await expect(load(noRead)).rejects.toThrow("rescanned");
+    expect((await load()).present).toBe(1);
+    for (const file of [mark, manifest]) {
+      const temp = join(a.h, "detached");
+      renameSync(file, temp);
+      try {
+        if (file === mark) writeFileSync(file, "id: other\nrole: observed\n");
+        expect(await d.available()).toBe(false);
+        expect(d.pathOf!("artifacts", hash)).toBeNull();
+        expect(await d.get("artifacts", hash)).toBeNull();
+        await expect(load()).rejects.toThrow("unavailable");
+        expect(idx.observed({ store: id })).toHaveLength(1);
+      } finally {
+        renameSync(temp, file);
+      }
+    }
+    // The same generation with a replaced manifest still requires a fresh inventory.
+    edit("ALTER TABLE identities DROP COLUMN btime_ns", "PRAGMA user_version=2");
+    expect([...d.observed!()][0]).toMatchObject({ hash, birth: null });
+    expect((await load()).reused).toBeUndefined();
+    expect(await d.has("artifacts", hash)).toBe(true);
+    edit("UPDATE generations SET finished_at=NULL");
+    await expect(load()).rejects.toThrow("complete publication");
+    expect(d.observedPaths!(hash)).toEqual([]);
+    expect(idx.observed({ store: id })).toHaveLength(1);
+    edit("UPDATE generations SET finished_at='2026-01-01T00:00:00Z'", "UPDATE paths SET path='../escape'");
+    await expect(load()).rejects.toThrow("relative path");
+    expect(idx.observed({ store: id })[0]?.path).toBe("first.txt");
+    edit("UPDATE paths SET path='first.txt'");
+    rmSync(first);
+    const elsewhere = a.file("outside.txt", "one");
+    symlinkSync(elsewhere, first);
+    expect(d.observedPaths!(hash)).toEqual([]);
+    rmSync(first);
+    writeFileSync(join(tree, "second.txt"), "two");
+    await normal();
+    let count = 0;
+    await expect(load({ ...d, observedStamp: () => String(++count) })).rejects.toThrow("changed during inventory");
+    expect(idx.copies(hash)[0]?.state).toBe("claimed");
+    expect(idx.observed({ store: id })[0]?.path).toBe("first.txt");
+    expect(await load()).toEqual({ present: 1, missing: 1, receipts: 0 });
+    expect(idx.copies(hash)[0]?.state).toBe("missing");
+    expect(idx.observed({ store: id })[0]?.path).toBe("second.txt");
+    expect((await load(noRead)).reused).toBe(true);
+  } finally {
+    idx.close();
   }
 });

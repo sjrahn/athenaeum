@@ -12,12 +12,13 @@ import {
   mkdirSync,
   readdirSync,
   readFileSync,
+  realpathSync,
   renameSync,
   rmSync,
   statfsSync,
   statSync,
 } from "node:fs";
-import { dirname, join } from "node:path";
+import { dirname, join, sep } from "node:path";
 import { AthError } from "@ath/kit/errors.ts";
 import { fsyncDir, tempBeside, writeTemp } from "@ath/kit/fs.ts";
 import { blake3File, blake3Hex, blake3Stream } from "@ath/kit/hash.ts";
@@ -74,6 +75,9 @@ export interface Driver {
   available(): Promise<boolean>;
   /** An observed tree's files, from the scanner's manifest, read a row at a time. */
   observed?(): Iterable<ObservedFile>;
+  /** A new publication, even with a reused generation number, has a new stamp. */
+  observedStamp?(): string | null;
+  observedPaths?(hash: string): string[];
   /** An observed tree's root on this host, for links. */
   root?: string;
   manifest?(): ManifestInfo | null;
@@ -251,6 +255,20 @@ export function localDriver(decl: StoreDecl, root: string, bwlimit?: number): Dr
 /** An observed tree: its files keep their own paths; the scanner's `manifest.sqlite` says what each hashes to. */
 export function observedDriver(decl: StoreDecl, root: string): Driver {
   const manifest = join(root, ".athenaeum", "manifest.sqlite");
+  const stamp = (): string | null => {
+    try {
+      if (!isStore(decl, readFileSync(join(root, ".athenaeum", "store.yaml"), "utf8"))) return null;
+      const f = statSync(manifest, { bigint: true });
+      return f.isFile() && f.size > 0n ? [f.dev, f.ino, f.size, f.mtimeNs, f.ctimeNs].join(":") : null;
+    } catch {
+      return null;
+    }
+  };
+  const safePath = (path: string) => {
+    if (path.includes("\0") || path.split("/").some((p) => p === "" || p === "." || p === "..") || path.split("/")[0] === ".athenaeum")
+      throw new AthError("EXTERNAL", `${decl.name}: invalid relative path in scanner manifest`);
+    return path;
+  };
   // the manifest is the scanner's own versioned contract (§18.5.1): a schema this reader does not know fails closed
   const open = () => {
     const db = new Database(manifest, { readonly: true, safeIntegers: true });
@@ -259,11 +277,11 @@ export function observedDriver(decl: StoreDecl, root: string): Driver {
       db.close();
       throw new AthError("CONFIG", `${manifest}: manifest schema ${v}; this reader knows 2 and 3`);
     }
-    return db;
+    return { db, v };
   };
   const info = (): ManifestInfo | null => {
-    if (!existsSync(manifest)) return null;
-    const db = open();
+    if (!stamp()) return null;
+    const { db } = open();
     try {
       const meta = new Map(
         db
@@ -276,6 +294,7 @@ export function observedDriver(decl: StoreDecl, root: string): Driver {
           "SELECT generation, finished_at, scanner FROM generations ORDER BY generation",
         )
         .all();
+      if (!gens.at(-1)?.finished_at) throw new AthError("EXTERNAL", `${decl.name}: scanner has no complete publication`);
       const done = gens.filter((g) => g.finished_at !== null);
       const second = (iso: string) => `${iso.slice(0, 19)}Z`;
       return {
@@ -291,38 +310,50 @@ export function observedDriver(decl: StoreDecl, root: string): Driver {
   };
   // a tree of millions of files is never held whole: rows stream from the manifest, and a hash is looked up by its index
   const iso = (ns: bigint) => `${new Date(Number(ns / 1000000n)).toISOString().slice(0, 19)}Z`;
+  const from = `FROM paths p JOIN identities i ON i.dev = p.dev AND i.ino = p.ino
+        JOIN generations gp ON gp.generation=p.generation AND gp.finished_at IS NOT NULL
+        JOIN generations gi ON gi.generation=i.generation AND gi.finished_at IS NOT NULL`;
   function* files(): Generator<ObservedFile> {
-    if (!existsSync(manifest)) return;
-    const db = open();
+    if (!stamp()) throw new AthError("EXTERNAL", `${decl.name}: unavailable scanner manifest or store identity mismatch`);
+    const { db, v } = open();
     try {
       const rows = db
         .query<{ path: string; blake3: string; size: bigint; mtime_ns: bigint; btime_ns: bigint | null; generation: bigint }, []>(
-          "SELECT p.path, i.blake3, i.size, i.mtime_ns, i.btime_ns, i.generation FROM paths p JOIN identities i ON i.dev = p.dev AND i.ino = p.ino ORDER BY p.path",
+          `SELECT p.path, i.blake3, i.size, i.mtime_ns, ${v === 3 ? "i.btime_ns" : "NULL AS btime_ns"}, i.generation ${from} ORDER BY p.path`,
         )
         .iterate();
-      for (const r of rows)
+      for (const r of rows) {
+        if (!/^[a-f0-9]{64}$/.test(r.blake3) || r.size < 0n || !Number.isSafeInteger(Number(r.size)))
+          throw new AthError("EXTERNAL", `${decl.name}: invalid identity in scanner manifest`);
         yield {
-          path: r.path,
+          path: safePath(r.path),
           hash: r.blake3,
           size: Number(r.size),
           mtime: iso(r.mtime_ns),
           birth: r.btime_ns === null ? null : iso(r.btime_ns),
           generation: Number(r.generation),
         };
+      }
     } finally {
       db.close();
     }
   }
   const pathsOf = (hash: string): string[] => {
-    if (!existsSync(manifest)) return [];
-    const db = open();
+    if (!stamp()) return [];
+    const { db } = open();
     try {
       return db
-        .query<{ path: string }, [string]>(
-          "SELECT p.path FROM identities i JOIN paths p ON p.dev = i.dev AND p.ino = i.ino WHERE i.blake3 = ? ORDER BY p.path",
-        )
+        .query<{ path: string }, [string]>(`SELECT p.path ${from} WHERE i.blake3 = ? ORDER BY p.path`)
         .all(hash)
-        .map((r) => r.path);
+        .map((r) => join(root, safePath(r.path)))
+        .filter((p) => {
+          try {
+            // The scanner never follows symlinks. An untrusted replacement can't redirect a read out of the tree.
+            return realpathSync(p).startsWith(realpathSync(root) + sep);
+          } catch {
+            return false;
+          }
+        });
     } finally {
       db.close();
     }
@@ -331,7 +362,9 @@ export function observedDriver(decl: StoreDecl, root: string): Driver {
     decl,
     root,
     capabilities: ["inventory", "get", "stat"],
-    available: async () => existsSync(manifest) || existsSync(join(root, ".athenaeum", "store.yaml")),
+    available: async () => stamp() !== null,
+    observedStamp: stamp,
+    observedPaths: pathsOf,
     async inventory() {
       const seen = new Map<string, Present>();
       for (const f of files()) if (!seen.has(f.hash)) seen.set(f.hash, { tree: "artifacts", hash: f.hash, size: f.size });
@@ -340,8 +373,7 @@ export function observedDriver(decl: StoreDecl, root: string): Driver {
     has: async (t, h) => t === "artifacts" && pathsOf(h).length > 0,
     async get(t, h) {
       if (t !== "artifacts") return null;
-      for (const path of pathsOf(h)) {
-        const p = join(root, path);
+      for (const p of pathsOf(h)) {
         if (!existsSync(p)) continue;
         const b = new Uint8Array(readFileSync(p));
         if ((await blake3Hex(b)) === h) return b;
@@ -350,13 +382,12 @@ export function observedDriver(decl: StoreDecl, root: string): Driver {
     },
     pathOf(t, h) {
       if (t !== "artifacts") return null;
-      for (const path of pathsOf(h)) if (existsSync(join(root, path))) return join(root, path);
+      for (const p of pathsOf(h)) if (existsSync(p)) return p;
       return null;
     },
     async verify(t, h) {
       if (t !== "artifacts") return null;
-      for (const path of pathsOf(h)) {
-        const p = join(root, path);
+      for (const p of pathsOf(h)) {
         if (!existsSync(p)) continue;
         const r = await blake3File(p);
         if (r.blake3 === h) return { ok: true, size: r.bytes };
