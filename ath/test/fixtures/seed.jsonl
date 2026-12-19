@@ -22,7 +22,7 @@
 {"path":"household/policies/testimony-twice.yaml","blake3":"dcb34d522c58599a689f54fe98979ccc91b737f41388442ef6f4df9da528f1c1"}
 {"path":"household/rulings.jsonl","blake3":"f05976338318e1f450accf345d60f35e0e85d464c9f3c602b179bfa6d6a494ca"}
 {"path":"household/stores/nas.yaml","blake3":"596d02762a63a4803bb0f1e38af4a7cdd9b08ca998344d040b58a402a7aee886"}
-{"path":"household/stores/offsite.yaml","blake3":"501882594c654554fa8e80910e2fafacffea33fee2efaa15b1b3669c08204325"}
+{"path":"household/stores/offsite.yaml","blake3":"9659f24ddae42a47559824d0cbbe8f68b300e53e11d9fb56232dce777d267b9e"}
 {"path":"household/stores/phone-share.yaml","blake3":"55b544f51d08abbe0273556b3af02d6d66061006e6e29f60109b199a511922dc"}
 {"path":"reference/athenaeum.yaml","blake3":"af4ad5aa8d5ea51bbfc907c1d1c308c1fd74f7939f1951cdee3e4a3d8838e3df"}
 {"path":"reference/corpus/forms/attachment.jsonl","blake3":"e3589809960028c65d065f55713331f71c1a4e9263e3f5882ac0b88d7070dfd4"}

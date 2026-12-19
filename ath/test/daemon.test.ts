@@ -327,13 +327,43 @@ describe("custody kept by the daemon", () => {
     }
   });
 
-  test("a failing transfer backs off, keeps its queue across a restart, and drains when the store answers", async () => {
+  test("a remote offline before planning is skipped and reconciled on reconnect", async () => {
+    const a = await host();
+    const hash = (await a.ok(["ingest", a.file("arrival.txt", "wait for the disk\n")])).results[0].hash as string;
+    const remote = join(a.h, "offsite");
+    await a.ok(["store", "add", "offsite", "--driver", "rclone", "--remote", `fake:${remote}`, "--tag", "object"]);
+    const destination = join(remote, "artifacts", hash.slice(0, 2), hash);
+    a.hostYaml(`daemon:\n  instances: [${a.root}]\n  every: {reconcile: 1h}\n  poll: 5m\n`);
+    process.env.FAKE_RCLONE_DOWN = "1";
+    let d: DaemonHandle | null = null;
+    try {
+      d = await a.start();
+      await d.idle();
+      expect(d.status().jobs.find((j) => j.kind === "reconcile")).toMatchObject({ detail: "0 done, 0 failed, 2 unmet", retry_at: null });
+      expect(d.status().queue).toEqual([]);
+      expect(existsSync(destination)).toBe(false);
+      delete process.env.FAKE_RCLONE_DOWN;
+      a.tick(300_000);
+      await d.tick();
+      await d.idle();
+      expect(d.status().jobs.find((j) => j.kind === "inventory")?.detail).toContain("offsite");
+      expect(d.status().jobs.find((j) => j.kind === "reconcile")).toMatchObject({ last_ok: true, failures: 0 });
+      expect(existsSync(destination)).toBe(true);
+      expect((await a.ok(["custody", "plan"])).actions).toEqual([]);
+      expect(d.status().queue).toEqual([]);
+    } finally {
+      delete process.env.FAKE_RCLONE_DOWN;
+      await d?.stop();
+    }
+  });
+
+  test("a failing transfer backs off, keeps its queue across a restart, and drains when the destination has room", async () => {
     const a = await host();
     const f = a.file("note.txt", "for the remote\n");
     const hash = (await a.ok(["ingest", f])).results[0].hash as string;
     await a.ok(["store", "add", "offsite", "--driver", "rclone", "--remote", `fake:${join(a.h, "remote")}`, "--tag", "object"]);
     a.hostYaml(`daemon:\n  instances: [${a.root}]\n  every: {reconcile: 1h}\n`);
-    process.env.FAKE_RCLONE_DOWN = "1";
+    process.env.FAKE_RCLONE_FULL = "1";
     let d: DaemonHandle | null = null;
     try {
       d = await a.start();
@@ -343,11 +373,11 @@ describe("custody kept by the daemon", () => {
       expect(st.queue).toEqual([expect.objectContaining({ root: a.root, state: "pending" })]);
       expect(st.queue[0]!.actions.map((x) => x.hash)).toContain(hash);
       await d.stop();
-      // a restart resumes the queue at once, and backs off further while the remote stays down
+      // a restart resumes the queue at once, and backs off further while the reachable remote remains full
       d = await a.start();
       await d.idle();
       expect(d.status().jobs[0]).toMatchObject({ failures: 2, retry_at: "2026-03-20T09:02:00Z" });
-      delete process.env.FAKE_RCLONE_DOWN;
+      delete process.env.FAKE_RCLONE_FULL;
       a.tick(120_000);
       await d.tick();
       await d.idle();
@@ -355,7 +385,7 @@ describe("custody kept by the daemon", () => {
       expect(d.status().queue).toEqual([]);
       expect(existsSync(join(a.h, "remote", "artifacts", hash.slice(0, 2), hash))).toBe(true);
     } finally {
-      delete process.env.FAKE_RCLONE_DOWN;
+      delete process.env.FAKE_RCLONE_FULL;
       await d?.stop();
     }
   });

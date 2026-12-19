@@ -329,7 +329,8 @@ export async function seed(out: string, run: Runner = inProcess(join(out, "host"
     marker(join(host, "remotes", "offsite", "store.yaml"), "e3a7c9d1-4f2b-4b6e-8a0c-7d5e1f3b9c26");
     marker(join(host, "phone-share", ".athenaeum", "store.yaml"), "a9d4e6f2-1c3b-4e8a-b7d5-0f2c6e9a1b38", "observed");
     await ok(["store", "add", "nas", "--driver", "rclone", "--remote", `fake:${join(host, "remotes", "nas")}`, "--tag", "hdd", "--tag", "online", "--tag", "country:ca", "--tag", "city:winnipeg", "--capacity", "8TB"], { cwd: home });
-    await ok(["store", "add", "offsite", "--driver", "rclone", "--remote", `fake:${join(host, "remotes", "offsite")}`, "--tag", "object", "--tag", "online", "--tag", "country:ca", "--tag", "city:toronto", "--tag", "private-ok", "--encryption", "client"], { cwd: home });
+    // The fixture driver is a local directory. It cannot encrypt transfers.
+    await ok(["store", "add", "offsite", "--driver", "rclone", "--remote", `fake:${join(host, "remotes", "offsite")}`, "--tag", "object", "--tag", "online", "--tag", "country:ca", "--tag", "city:toronto", "--tag", "private-ok", "--encryption", "none"], { cwd: home });
     await ok(["store", "add", "phone-share", "--role", "observed", "--path", join(host, "phone-share"), "--tag", "phone", "--tag", "local", "--link", "reflink", "--link", "hardlink"], { cwd: home });
     write(join(home, "policies", "exports-in-canada.yaml"), 'select: {origin: google-drive-export}\nrequire: {copies: 2, where: {not: [local]}, distinct: city}\nconfine: {all: ["country:ca"]}\nverify: 90d\n');
     write(join(home, "policies", "testimony-twice.yaml"), "select: {testimony: true}\nrequire: {copies: 2, where: {all: [private-ok]}}\n");

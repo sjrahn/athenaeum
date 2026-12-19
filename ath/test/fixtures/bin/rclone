@@ -19,6 +19,10 @@ if (process.env.FAKE_RCLONE_DOWN === "1") {
   process.stderr.write("remote unreachable\n");
   process.exit(1);
 }
+if (process.env.FAKE_RCLONE_FULL === "1" && (cmd === "rcat" || cmd === "copyto")) {
+  process.stderr.write("no space left on the remote\n");
+  process.exit(1);
+}
 const miss = () => {
   process.stderr.write("directory not found\n");
   process.exit(3);
