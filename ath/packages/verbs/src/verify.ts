@@ -22,9 +22,18 @@ const entryRow = z.object({
   state: z.string(),
   reason: z.string().optional(),
   rebind: z.boolean().optional(),
+  suggestions: z.array(z.object({ anchor: z.string(), basis: z.enum(["revision", "recapture"]) })).optional(),
   standing: z.string().optional(),
 });
-const claimRow = z.object({ entity: z.string(), pred: z.string(), val: z.unknown(), status: z.string(), entries: z.array(entryRow) });
+const claimRow = z.object({
+  challenge: z.enum(["current", "changed", "missing", "unpinned"]).optional(),
+  entity: z.string(),
+  pred: z.string(),
+  val: z.unknown(),
+  qual: z.record(z.string(), z.unknown()).optional(),
+  status: z.string(),
+  entries: z.array(entryRow),
+});
 
 export const verifyCommand = defineCommand({
   meta: { summary: "bindings, status, demand and stale passes; a flagged entry is a verdict", tier: "read", mutating: false },
@@ -63,14 +72,17 @@ export const verifyCommand = defineCommand({
         )
         .map((c) => ({
           entity: c.entity,
+          ...(c.challenge ? { challenge: c.challenge } : {}),
           pred: c.pred,
           val: c.val,
+          ...(c.qual ? { qual: c.qual } : {}),
           status: g.statuses.status.get(c.key) ?? "unsupported",
           entries: c.entries.map((e) => ({
             anchor: e.entry.anchor,
             state: e.state.state,
             ...(e.state.reason ? { reason: e.state.reason } : {}),
             ...(e.state.rebind ? { rebind: true } : {}),
+            ...(e.state.suggestions ? { suggestions: e.state.suggestions } : {}),
             ...(e.state.state === "bound" ? { standing: standing(g.statuses, c.entity, e.state.artifact) } : {}),
           })),
         }));
@@ -84,10 +96,13 @@ export const verifyCommand = defineCommand({
   },
   text(d, io) {
     for (const c of d.claims) {
-      io.out(`${c.status.padEnd(12)} ${c.entity} ${c.pred} ${JSON.stringify(c.val)}\n`);
-      for (const e of c.entries)
+      io.out(`${c.status.padEnd(12)} ${c.entity} ${c.pred} ${JSON.stringify(c.val)}${c.qual ? ` ${JSON.stringify(c.qual)}` : ""}\n`);
+      if (c.challenge && c.challenge !== "current") io.out(`             challenge target ${c.challenge} (no effect)\n`);
+      for (const e of c.entries) {
         if (e.state !== "bound")
           io.out(`             ${e.state}${e.rebind ? " (re-bind owed)" : ""} ${e.anchor}${e.reason ? ` — ${e.reason}` : ""}\n`);
+        for (const suggestion of e.suggestions ?? []) io.out(`             review ${suggestion.basis} at ${suggestion.anchor}\n`);
+      }
     }
     for (const x of d.demand)
       io.out(`demand ${x.kind.padEnd(11)} ${x.subject} ${x.detail}${x.deferred ? ` (deferred by ${x.deferred})` : ""}\n`);

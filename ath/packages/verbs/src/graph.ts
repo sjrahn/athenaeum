@@ -8,6 +8,7 @@ import { sniffMime } from "@ath/engine/formats/sniff.ts";
 import { type EntryState, entryState, type Locate, type Target } from "@ath/engine/graph/binding.ts";
 import { type DemandItem, demand } from "@ath/engine/graph/demand.ts";
 import { entityView, type Held, type Line } from "@ath/engine/graph/entity.ts";
+import { suggestMoves } from "@ath/engine/graph/move.ts";
 import { distrusts, type Ruling, rulingsOf } from "@ath/engine/graph/rulings.ts";
 import { type Statuses, statuses } from "@ath/engine/graph/status.ts";
 import { chain, entityNames, holdings, type Instance, ownRecords, recordView } from "@ath/engine/instance/instance.ts";
@@ -42,6 +43,22 @@ export async function openGraph(ctx: KitCtx, inst: Instance): Promise<Graph> {
   const v = vw.vocab.vocab;
   const held = holdings(inst);
   const known = new Set([...held.keys(), ...vw.containers.keys()]);
+  // An observation depends on a currently resolvable original, even if a record survives a lost copy.
+  const reachability = new Map<string, Promise<boolean>>();
+  function resolves(hash: string) {
+    let check = reachability.get(hash);
+    if (!check) {
+      check = res.open(hash).then(
+        ({ source }) => {
+          source.close();
+          return true;
+        },
+        () => false,
+      );
+      reachability.set(hash, check);
+    }
+    return check;
+  }
   const bytesMemo = new Map<string, Promise<Uint8Array | null>>();
   const bytesOf = (h: string, tree: "artifacts" | "testimony" = "artifacts") => {
     const k = `${tree}:${h}`;
@@ -155,6 +172,7 @@ export async function openGraph(ctx: KitCtx, inst: Instance): Promise<Graph> {
       ...(address.aspect ? { aspect: address.aspect } : {}),
       ...(col !== undefined ? { col } : {}),
       kind,
+      resolves: () => resolves(hash),
       reading: rec ? readingAt(rec, at) : null,
       fields,
       intrinsics: view.intrinsics,
@@ -197,12 +215,24 @@ export async function openGraph(ctx: KitCtx, inst: Instance): Promise<Graph> {
       states.set(h.line, out);
     }
   const props = v.properties;
-  const st = statuses({
+  const st = await statuses({
     entities,
     stateOf: (line, i) => states.get(line)?.[i] ?? { state: "held", reason: "unbound" },
     functional: (p) => one(props.get(p), "functional") === true,
     authority: (p) => one(props.get(p), "authority") === true,
   });
+  await suggestMoves(
+    st,
+    locate,
+    (h) => recordView(inst, h)?.record,
+    (hash, at) => {
+      if (d.hashes.has(hash)) return false;
+      if (d.passes.size === 0 && d.ops.length === 0) return true;
+      const doc = recordView(inst, hash)?.record;
+      const pass = doc ? passOf(doc, at) : null;
+      return !(pass && d.passes.has(`${hash}#${pass}`)) && !d.ops.some((o) => !o.op && o.anchor === `ath://${hash}?${at}`);
+    },
+  );
   const pins = { corpus: await pin(v, "corpus"), graph: await pin(v, "graph") };
   const passes: { subject: string; id: string; vocab: string; current: string }[] = [];
   for (const x of chain(inst).slice(0, 1))

@@ -10,6 +10,7 @@ import { defineContract, z } from "@ath/contracts";
 import { canonicalAt, parseAddress, scopeAt } from "@ath/engine/address/address.ts";
 import { type Finding, recordChecks } from "@ath/engine/checks/record.ts";
 import { Parses } from "@ath/engine/formats/index.ts";
+import { pinChallenge } from "@ath/engine/graph/challenge.ts";
 import { entityView, isEntityName, ownEntity } from "@ath/engine/graph/entity.ts";
 import { accepted, rulingsOf } from "@ath/engine/graph/rulings.ts";
 import {
@@ -85,6 +86,7 @@ async function signEntity(ctx: KitCtx, inst: Instance, name: string, id: string)
     if (v.kinds.has(name)) throw new AthError("CONFLICT", `${name} is a kind; an entity and a kind never share a name`);
     const held = holdings(inst);
     const known = (h: string) => held.has(h) || g.viewer.containers.has(h);
+    for (const line of s.lines) await pinChallenge(inst, name, line, true);
     const { lines, problems } = await signEntityLines(s.lines, id, g.locate, v, known, kindsOfEntity(inst));
     if (problems.length) throw new AthError("CONFLICT", `${id} is not signed:\n${problems.map((p) => `  ${p}`).join("\n")}`, { problems });
     const pass = {
@@ -299,6 +301,11 @@ export const passStage = defineCommand({
       }
       s.lines = [...(s.lines ?? []), v as Record<string, unknown>];
     }
+    if (s.kind === "entity")
+      for (const line of s.lines ?? []) {
+        if (!line || typeof line !== "object" || Array.isArray(line)) throw new AthError("USAGE", "a claim line is a mapping");
+        await pinChallenge(inst, hash, line);
+      }
     if (a.at !== undefined) {
       const body: Reading = {};
       if (a.text !== undefined) body.text = a.text;

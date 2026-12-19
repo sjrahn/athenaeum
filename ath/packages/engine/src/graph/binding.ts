@@ -9,6 +9,7 @@ import { short } from "@ath/kit/hash.ts";
 import { normalize, quoteIn } from "../norm/text.ts";
 import type { Reading } from "../record/document.ts";
 import type { EvidenceEntry } from "./entity.ts";
+import type { Suggestion } from "./move.ts";
 
 type J = Record<string, unknown>;
 
@@ -30,6 +31,7 @@ export interface Target {
   /** The op a structured scope's surface comes from: the shape's `surface` line, else the format's own. */
   surfaceOp: string | null;
   /** The surface an op yields at the scope: of the node the scope reads where its shape names one, else its span. */
+  resolves?(): Promise<boolean>;
   surface(op: string): Promise<string | null>;
 }
 
@@ -85,6 +87,8 @@ export async function bindEntry(e: EvidenceEntry, t: Target): Promise<{ entry: E
   const given = e.binding;
   if (given === "observed") {
     if (t.aspect) return { problem: "an observation cites a region, not a transcription aspect" };
+    if (t.kind === "testimony") return { problem: "an observation needs a region of the original" };
+    if (t.resolves && !(await t.resolves())) return { problem: "the observed artifact does not resolve or verify" };
     return { entry: e };
   }
   if (!e.quote?.trim()) return { problem: "an entry carries a non-empty quote, unless it is observed" };
@@ -126,6 +130,8 @@ export interface EntryState {
   reason?: string;
   /** The quote still lies in the body at its anchor: a later pass's own line re-binds it (§14.4.2). */
   rebind?: boolean;
+  suggestions?: Suggestion[];
+  distrusted?: boolean;
   /** The artifact the entry is anchored in, for standing and sources. */
   artifact?: string;
 }
@@ -145,7 +151,7 @@ export async function entryState(e: EvidenceEntry, located: Target | { problem: 
     }
     return false;
   };
-  if (distrusted) return { state: "held", reason: "it relies on what a ruling distrusts", artifact };
+  if (distrusted) return { state: "held", reason: "it relies on what a ruling distrusts", artifact, distrusted: true };
   if (e.binding === null) return { state: "held", reason: "unbound", rebind: await quoteStill(), artifact };
 
   if (e.binding.startsWith("b3:")) {

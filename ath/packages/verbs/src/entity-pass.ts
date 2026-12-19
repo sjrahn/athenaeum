@@ -52,6 +52,8 @@ export function sortsProblems(l: Line, v: Vocabulary, held: (h: string) => boole
       out.push("manifests names an artifact the chain holds: ath://<blake3>");
     if (l.pred === "challenges" && !(l.val && typeof l.val === "object" && typeof (l.val as J).pred === "string" && "val" in (l.val as J)))
       out.push("challenges names a claim: {pred, val, qual?, of?}");
+    if (l.pred === "challenges" && !/^b3:[a-f0-9]{16}$/.test(String((l.val as J | null)?.content)))
+      out.push("challenges requires the target content hash");
     if (l.pred === "presence" && l.val !== "none") out.push("presence is none");
     return out;
   }
@@ -84,7 +86,20 @@ export async function signEntityLines(
   const lines: Line[] = [];
   const problems: string[] = [];
   for (const [i, raw] of staged.entries()) {
-    const where = `line ${i + 1} (${String(raw.pred)})`;
+    const where = `line ${i + 1} (${String(raw?.pred)})`;
+    if (!raw || typeof raw !== "object" || Array.isArray(raw)) {
+      problems.push("a line must be a mapping");
+      continue;
+    }
+    if (raw.qual !== undefined && (!raw.qual || typeof raw.qual !== "object" || Array.isArray(raw.qual)))
+      problems.push(`${where}: qual is a mapping`);
+    if (
+      raw.ev !== undefined &&
+      (!Array.isArray(raw.ev) || raw.ev.some((e) => !e || typeof e !== "object" || Array.isArray(e) || typeof e.anchor !== "string"))
+    ) {
+      problems.push(`${where}: ev is a list of entries with anchors`);
+      continue;
+    }
     if (typeof raw.pred !== "string" || !("val" in raw)) {
       problems.push(`${where}: a line is {pred, val, qual?, ev?}`);
       continue;

@@ -283,6 +283,64 @@ describe("status", () => {
 });
 
 describe("held evidence, rulings and demand", () => {
+  test("the exact revision elsewhere and a recapture at the same address are distinct review suggestions", async () => {
+    const w = await world();
+    const capture = join(w.work, "recapture.html");
+    writeFileSync(capture, `${readFileSync(join(w.work, "cottage-listing.html"), "utf8")}\n<!-- another capture -->`);
+    const other = data<{ results: { hash: string }[] }>(await w.run(["ingest", capture])).results[0]!.hash;
+    const quote = "12 Quay Street";
+    const original = `${quote}, Port Ellen`;
+    await w.read(LISTING, [[ADDR, original]]);
+    await w.read(other, [[ADDR, `${quote}, another capture`]]);
+    const a = `ath://${LISTING}?${ADDR}`;
+    const moved = `ath://${LISTING}?${PRICE}`;
+    const cited = (anchor: string) => ({ pred: "address", val: quote, ev: [ev(anchor, quote)] });
+    const claims = await w.claim("sample-address", [{ pred: "is", val: "residence" }, cited(a)]);
+    expect(claims.code, claims.stdout).toBe(0);
+    const manifests = await w.claim(
+      "sample-listing",
+      [LISTING, other].map((h) => ({
+        pred: "manifests",
+        val: `ath://${h}`,
+        ev: [{ anchor: `ath://${h}`, mode: "inferred", binding: "observed", reason: "the same listing" }],
+      })),
+    );
+    expect(manifests.code, manifests.stdout).toBe(0);
+    await w.read(
+      LISTING,
+      [
+        [ADDR, "replacement"],
+        [PRICE, original],
+      ],
+      B,
+      A,
+    );
+    const signed = join(w.root, "graph/entities/sa/sample-address.jsonl");
+    const before = readFileSync(signed);
+    type Result = {
+      claims: { pred: string; entries: { state: string; anchor: string; suggestions?: { anchor: string; basis: string }[] }[] }[];
+      demand: { kind: string }[];
+    };
+    const verify = async () => data<Result>(await w.run(["verify", "sample-address"]));
+    const current = await verify();
+    const old = current.claims.find((c) => c.pred === "address")!.entries[0]!;
+    expect(old).toMatchObject({ state: "held", anchor: a });
+    expect(old.suggestions).toHaveLength(2);
+    expect(old.suggestions).toContainEqual({ anchor: moved, basis: "revision" });
+    expect(old.suggestions).toContainEqual({ anchor: `ath://${other}?${ADDR}`, basis: "recapture" });
+    expect(current.demand.map((x) => x.kind)).toContain("re-bind");
+    expect(readFileSync(signed)).toEqual(before);
+    const rebinding = await w.claim("sample-address", [cited(moved)], B, A);
+    expect(rebinding.code, rebinding.stdout).toBe(0);
+    const next = await verify();
+    expect(next.demand.map((x) => x.kind)).not.toContain("re-bind");
+    expect(
+      next.claims
+        .find((c) => c.pred === "address")!
+        .entries.map((e) => e.state)
+        .sort(),
+    ).toEqual(["bound", "held"]);
+  });
   test("a re-read holds the entry and owes a re-bind; a later pass's own line re-binds; a distrusted testimony holds what cites it", async () => {
     const w = await world();
     await w.read(LISTING, [[ADDR, "12 Quay Street, Port Ellen"]]);

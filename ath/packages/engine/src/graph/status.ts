@@ -7,6 +7,7 @@
 // source when they manifest one entity.
 import { canonicalJson, type JsonObject } from "@ath/kit/canonical.ts";
 import type { EntryState } from "./binding.ts";
+import { challengeTarget, claimContent } from "./challenge.ts";
 import { claimKey, type EvidenceEntry, type Held, type Line } from "./entity.ts";
 
 export type Status = "refuted" | "disputed" | "conflicting" | "confirmed" | "provisional" | "inferred" | "reported" | "unsupported";
@@ -18,6 +19,7 @@ export interface Claim {
   val: unknown;
   qual?: JsonObject;
   lines: Held[];
+  challenge?: "current" | "changed" | "missing" | "unpinned";
   entries: { entry: EvidenceEntry; state: EntryState; line: Held }[];
 }
 
@@ -66,13 +68,6 @@ export function sources(claims: readonly Claim[]): (a: string) => string {
   return find;
 }
 
-/** What a challenge names (§14.2.2): {pred, val, qual?, of?} — a claim of `of`, else of its own entity. */
-function target(c: Claim): string | null {
-  const v = c.val as JsonObject | null;
-  if (!v || typeof v !== "object" || typeof v.pred !== "string") return null;
-  return `${typeof v.of === "string" ? v.of.replace(/^ath:\/\//, "") : c.entity}\u0000${v.pred}\u0000${canonicalJson(v.val)}\u0000${canonicalJson(v.qual ?? null)}`;
-}
-
 export interface Statuses {
   status: Map<string, Status>;
   /** Per entity, the artifacts its confirmed authority claims name. */
@@ -81,15 +76,33 @@ export interface Statuses {
   rounds: number;
 }
 
-export function statuses(g: GraphInput): Statuses {
+export async function statuses(g: GraphInput): Promise<Statuses> {
   const claims = claimsOf(g.entities, g.stateOf);
   const source = sources(claims);
   const challengesOf = new Map<string, Claim[]>();
-  for (const c of claims)
-    if (c.pred === "challenges") {
-      const t = target(c);
-      if (t) challengesOf.set(t, [...(challengesOf.get(t) ?? []), c]);
+  const byKey = new Map(claims.map((c) => [c.key, c]));
+  const contents = new Map<string, string>();
+  for (const c of claims) {
+    if (c.pred !== "challenges") continue;
+    const target = challengeTarget(c.entity, c.val);
+    const claim = target ? byKey.get(target.key) : undefined;
+    if (!target || !claim) {
+      c.challenge = "missing";
+      continue;
     }
+    if (typeof target.content !== "string") {
+      c.challenge = "unpinned";
+      continue;
+    }
+    const current = contents.get(target.key) ?? (await claimContent(claim.lines));
+    contents.set(target.key, current);
+    if (current !== target.content) {
+      c.challenge = "changed";
+      continue;
+    }
+    c.challenge = "current";
+    challengesOf.set(target.key, [...(challengesOf.get(target.key) ?? []), c]);
+  }
   let authorized = new Map<string, Set<string>>();
   let status = new Map<string, Status>();
   let rounds = 0;
@@ -146,7 +159,8 @@ export function statuses(g: GraphInput): Statuses {
       conferred.size === authorized.size &&
       [...conferred].every(([e, s]) => authorized.get(e)?.size === s.size && [...s].every((a) => authorized.get(e)!.has(a)));
     status = next;
-    if (same || rounds > 32) break;
+    if (same) break;
+    if (rounds > claims.length + 1) throw new Error("authority did not converge");
     authorized = conferred;
   }
   return { status, authorized, claims, rounds };

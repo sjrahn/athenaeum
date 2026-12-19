@@ -47,7 +47,15 @@ export function demand(d: DemandInput): DemandItem[] {
   for (const c of s.claims) {
     for (const e of c.entries) {
       if (e.state.state !== "held") continue;
-      if (e.state.rebind) out.push({ kind: "re-bind", subject: c.entity, detail: `${c.pred} ← ${e.entry.anchor}` });
+      const destinations = [e.entry.anchor, ...(e.state.suggestions ?? []).map((s) => s.anchor)];
+      if (
+        c.entries.some(
+          (other) => other.state.state === "bound" && destinations.includes(other.entry.anchor) && other.entry.quote === e.entry.quote,
+        )
+      )
+        continue;
+      if (e.state.rebind || e.state.suggestions?.length)
+        out.push({ kind: "re-bind", subject: c.entity, detail: `${c.pred} ← ${e.entry.anchor}` });
       else out.push({ kind: "reading", subject: e.entry.anchor.replace(/^ath:\/\//, "").split("?")[0]!, detail: e.entry.anchor });
     }
     const st = s.status.get(c.key);
