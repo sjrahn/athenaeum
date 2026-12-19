@@ -80,6 +80,7 @@ export function resolver(
   ctx: KitCtx,
   inst: Instance,
   index: CustodyIndex,
+  supplied?: ReadonlyMap<string, { container: string; path: string }>,
 ): {
   deps: ResolveDeps;
   open: (hash: string, tree?: Tree, signal?: AbortSignal) => Promise<Opened>;
@@ -114,7 +115,15 @@ export function resolver(
   const deps: ResolveDeps = {
     stores: before,
     later,
-    containersOf: (h) => containers().get(h) ?? [],
+    *containersOf(h) {
+      // An explicit path already supplies a verified parent route. Defer the global lookup
+      // until this route fails so a single member need not load the rest of the library.
+      const preferred = supplied?.get(h);
+      if (preferred) yield preferred;
+      for (const c of containers().get(h) ?? []) {
+        if (preferred?.container !== c.container || preferred.path !== c.path) yield c;
+      }
+    },
     async extractTo(source, hash, path, sink) {
       const mime = recordView(inst, hash)?.record.intrinsics?.mime;
       const format = formatOf(

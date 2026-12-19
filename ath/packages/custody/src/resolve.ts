@@ -25,7 +25,7 @@ export interface ResolveDeps {
   /** The stores to try after it: the bases' (§18.8.1). */
   later?: Readable[];
   /** The held containers that list `hash`, with its path in each. */
-  containersOf(hash: string): { container: string; path: string }[];
+  containersOf(hash: string): Iterable<{ container: string; path: string }>;
   /** A constituent's bytes, decoded from its container's bytes; null when the container has no such path. */
   extract(container: Uint8Array, containerHash: string, path: string): Promise<Uint8Array | null>;
   extractTo?(container: ByteSource, containerHash: string, path: string, sink: Sink): Promise<boolean>;

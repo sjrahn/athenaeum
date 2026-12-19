@@ -69,11 +69,12 @@ export const holdingsCommand = defineCommand({
     const inst = instanceOf(ctx);
     const { held, containers } = known(inst);
     const hashes = [...held.keys()].sort();
-    const records = hashes.map((h) => {
+    const records = hashes.map((h, i) => {
       const r = recordView(inst, h)!.record;
       return {
         hash: h,
-        short: shortest(h, hashes),
+        // In a sorted set the longest shared prefix is always shared with a neighbour.
+        short: shortest(h, hashes.slice(Math.max(0, i - 1), i + 2)),
         mime: typeof r.intrinsics?.mime === "string" ? r.intrinsics.mime : null,
         stage: stageOf(r),
         receipts: r.receipts?.length ?? 0,
@@ -272,7 +273,8 @@ export const showCommand = defineCommand({
   }),
   run(ctx, a) {
     const inst = instanceOf(ctx);
-    const hash = resolvePrefix(a.subject, known(inst).all);
+    const full = a.subject.replace(/^(?:ath:\/\/|b3:)/, "").toLowerCase();
+    const hash = /^[a-f0-9]{64}$/.test(full) && recordView(inst, full) ? full : resolvePrefix(a.subject, known(inst).all);
     const v = recordView(inst, hash);
     if (!v) throw new AthError("NOT_FOUND", `${hash} has no record of its own; it is held through its container`);
     return { data: { hash, document: emitRecord(v.record) } };

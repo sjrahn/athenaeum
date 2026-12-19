@@ -2,7 +2,7 @@
 // (§7.5.2), the constituent route in custody with its trace (§18.8), a refused region (§7.4.3), the surface of a
 // structured artifact, the bytes at an address, a PDF page rendered for a reader, the hints at an address.
 import { describe, expect, test } from "bun:test";
-import { copyFileSync, readFileSync } from "node:fs";
+import { copyFileSync, readFileSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { ath, scratch, TESTDATA } from "./harness.ts";
 
@@ -23,6 +23,19 @@ async function instanceWithZip() {
 }
 
 describe("resolve", () => {
+  test("a fully addressed record and selected member are independent of unrelated records", async () => {
+    const root = await instanceWithZip();
+    const other = `da${"f".repeat(62)}`;
+    writeFileSync(join(root, "corpus", "records", "da", `${other}.yaml`), "broken: [");
+    const query = (...cmd: string[]) => ath(["--json", ...cmd], { env, cwd: root });
+    const show = await query("show", ZIP);
+    expect(show.code, show.stdout).toBe(0);
+    const resolve = await query("resolve", `ath://${ZIP}?path=Harbour plans/Berth list.csv&row=1&col=1`, "--trace");
+    expect(resolve.code, resolve.stdout).toBe(0);
+    expect((resolve.json() as { data: D }).data).toMatchObject({ artifact: CSV, surface: "Lantern" });
+    expect((await query("check", "--all")).code).not.toBe(0);
+  });
+
   test("a route to an asset canonicalises to the asset; custody takes the constituent route and says so", async () => {
     const root = await instanceWithZip();
     const r = await ath(["--json", "resolve", `ath://da7b858a?path=Harbour plans/Berth list.csv&row=1&col=1`, "--trace"], {

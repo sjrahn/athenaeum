@@ -68,7 +68,8 @@ export const resolveCommand = defineCommand({
     const index = custodyIndex(ctx);
     let opened: Opened | undefined;
     try {
-      const { open } = resolver(ctx, inst, index);
+      const supplied = new Map<string, { container: string; path: string }>();
+      const { open } = resolver(ctx, inst, index, supplied);
       const acquire = async (h: string) => {
         if (opened?.trace.hash !== h) {
           opened?.source.close();
@@ -80,7 +81,7 @@ export const resolveCommand = defineCommand({
         const stored = recordView(inst, h)?.record.intrinsics;
         if (stored) return stored;
         const { source } = await acquire(h);
-        const name = catalog().get(h)?.[0]?.path.split("/").pop();
+        const name = (supplied.get(h)?.path ?? catalog().get(h)?.[0]?.path)?.split("/").pop();
         const mime = sniffMime(source.read(0, Math.min(source.size, 65536)), name);
         if (source.size > Math.min(oneBuffer.most, 8 * 1024 * 1024)) {
           const result = await intrinsicsOfSource(source, mime);
@@ -93,9 +94,13 @@ export const resolveCommand = defineCommand({
       const paths = new Set(address.regions.map((r) => r.path));
       if (paths.size === 1 && [...paths][0] !== undefined) {
         const path = [...paths][0]!;
-        const c = (intr.constituents as { path: string; blake3: string; kind: string }[] | undefined)?.find((x) => x.path === path);
+        const matches =
+          (intr.constituents as { path: string; blake3: string; kind: string }[] | undefined)?.filter((x) => x.path === path) ?? [];
+        if (matches.length > 1) throw new AthError("CONFLICT", "ambiguous constituent path");
+        const c = matches[0];
         if (!c) throw new AthError("NOT_FOUND", `${hash} has no constituent at path ${path}`);
         if (c.kind === "asset") {
+          supplied.set(c.blake3, { container: hash, path });
           hash = c.blake3;
           intr = await intrinsicsFor(hash);
           address = {
