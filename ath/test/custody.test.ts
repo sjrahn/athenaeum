@@ -454,3 +454,31 @@ describe("custody", () => {
     expect(st.data.findings.map((x) => x.hash).sort()).toEqual([ing.results[0].hash, ing.results[0].receipt].sort());
   });
 });
+
+test("sweep uses the verified managed copy after local eviction, preserves every receipt, and reports a damaged source", async () => {
+  const a = await host();
+  const hash = (await a.ok(["ingest", a.file("notes.txt", "an ordinary text file\n")])).results[0].hash as string;
+  const vault = join(a.h, "vault");
+  await a.ok(["store", "add", "vault", "--path", vault]);
+  await a.ok(["custody", "reconcile"]);
+  const suffix = join("artifacts", hash.slice(0, 2), hash);
+  const path = join(a.root, "corpus/records", hash.slice(0, 2), `${hash}.yaml`);
+  const fresh = readFileSync(path, "utf8");
+  expect(fresh).toContain("text.intrinsics@1");
+  const stale = fresh.replace("text.intrinsics@1", "bytes.intrinsics@1");
+  writeFileSync(path, stale);
+  rmSync(join(a.h, "data/athenaeum", suffix));
+  expect((await a.ok(["sweep", "--stale"])).stale).toHaveLength(1);
+  expect(readFileSync(path, "utf8")).toBe(stale);
+  expect((await a.ok(["sweep"])).stale[0].done).toBe(true);
+  expect(readFileSync(path, "utf8")).toBe(fresh);
+  expect((await a.ok(["sweep"])).stale).toEqual([]);
+  writeFileSync(path, stale);
+  chmodSync(join(vault, suffix), 0o600);
+  writeFileSync(join(vault, suffix), "corrupt");
+  const bad = await a.run(["sweep"]);
+  expect(bad.code).toBe(1);
+  expect(bad.json()).toMatchObject({ data: { stale: [{ hash, done: false, reason: expect.stringContaining("no route") }] } });
+  expect(readFileSync(path, "utf8")).toBe(stale);
+  expect(readFileSync(join(vault, suffix), "utf8")).toBe("corrupt");
+});
