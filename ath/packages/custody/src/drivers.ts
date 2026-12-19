@@ -19,10 +19,10 @@ import {
 } from "node:fs";
 import { dirname, join } from "node:path";
 import { AthError } from "@ath/kit/errors.ts";
-import { fsyncDir, writeTemp } from "@ath/kit/fs.ts";
+import { fsyncDir, tempBeside, writeTemp } from "@ath/kit/fs.ts";
 import { blake3File, blake3Hex, blake3Stream } from "@ath/kit/hash.ts";
 import type { Sink } from "@ath/kit/source.ts";
-import type { Tree } from "./local.ts";
+import { existingCopy, type Tree } from "./local.ts";
 import type { Access, StoreDecl } from "./stores.ts";
 
 export interface Present {
@@ -153,20 +153,23 @@ export function localDriver(decl: StoreDecl, root: string, bwlimit?: number): Dr
     },
     async put(t, h, bytes) {
       const p = path(t, h);
-      if (existsSync(p)) return;
       if ((await blake3Hex(bytes)) !== h) throw new AthError("CONFLICT", `bytes hash otherwise than ${h}`);
+      if (await existingCopy(p, h)) return;
       requireMounted();
       const t0 = performance.now();
       const tmp = writeTemp(p, bytes, 0o444);
-      await pace(bytes.length, t0, bwlimit);
-      if ((await blake3Hex(new Uint8Array(readFileSync(tmp)))) !== h) {
-        rmSync(tmp, { force: true });
-        throw new AthError("EXTERNAL", `the copy of ${h} in ${decl.name} did not verify as written`);
+      try {
+        await pace(bytes.length, t0, bwlimit);
+        requireMounted();
+        if ((await blake3File(tmp)).blake3 !== h)
+          throw new AthError("EXTERNAL", `the copy of ${h} in ${decl.name} did not verify as written`);
+        if (await existingCopy(p, h)) return;
+        requireMounted();
+        renameSync(tmp, p);
+        fsyncDir(dirname(p));
+      } finally {
+        if (mounted()) rmSync(tmp, { force: true });
       }
-      mkdirSync(dirname(p), { recursive: true });
-      requireMounted();
-      renameSync(tmp, p);
-      fsyncDir(dirname(p));
     },
     pathOf: (t, h) => {
       if (!mounted()) return null;
@@ -175,30 +178,34 @@ export function localDriver(decl: StoreDecl, root: string, bwlimit?: number): Dr
     },
     async putFile(t, h, src) {
       const p = path(t, h);
-      if (existsSync(p)) return "copy";
+      if (await existingCopy(p, h)) return "copy";
       requireMounted();
       mkdirSync(dirname(p), { recursive: true });
-      const tmp = `${p}.${process.pid}.tmp`;
-      const t0 = performance.now();
-      let how: "reflink" | "copy" = "reflink";
+      const tmp = tempBeside(p);
       try {
-        copyFileSync(src, tmp, constants.COPYFILE_FICLONE_FORCE);
-      } catch {
-        rmSync(tmp, { force: true });
-        copyFileSync(src, tmp);
-        how = "copy";
+        const t0 = performance.now();
+        let how: "reflink" | "copy" = "reflink";
+        try {
+          copyFileSync(src, tmp, constants.COPYFILE_FICLONE_FORCE);
+        } catch {
+          rmSync(tmp, { force: true });
+          copyFileSync(src, tmp);
+          how = "copy";
+        }
+        chmodSync(tmp, 0o444);
+        const r = await blake3File(tmp);
+        if (how === "copy") await pace(r.bytes, t0, bwlimit);
+        if (r.blake3 !== h) {
+          throw new AthError("EXTERNAL", `the copy of ${h} in ${decl.name} did not verify as written`);
+        }
+        if (await existingCopy(p, h)) return "copy";
+        requireMounted();
+        renameSync(tmp, p);
+        fsyncDir(dirname(p));
+        return how;
+      } finally {
+        if (mounted()) rmSync(tmp, { force: true });
       }
-      chmodSync(tmp, 0o444);
-      const r = await blake3File(tmp);
-      if (how === "copy") await pace(r.bytes, t0, bwlimit);
-      if (r.blake3 !== h) {
-        rmSync(tmp, { force: true });
-        throw new AthError("EXTERNAL", `the copy of ${h} in ${decl.name} did not verify as written`);
-      }
-      requireMounted();
-      renameSync(tmp, p);
-      fsyncDir(dirname(p));
-      return how;
     },
     remove: async (t, h) => rmSync(path(t, h), { force: true }),
     async stat() {

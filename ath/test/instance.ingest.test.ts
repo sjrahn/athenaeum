@@ -559,3 +559,22 @@ test("holding summaries follow replacements and cache loss, and a displayed pref
   writeRecord(inst, first, record("retire first"));
   expect((await read()).page.total).toBe(0);
 });
+
+test("check reports which historical testimony falls outside the current contract without amending it", async () => {
+  const root = await init(join(scratch(), "origins"));
+  const work = stage("drive-folder.zip", "drive-folder.zip.testimony.yaml");
+  expect((await ath(["--root", root, "ingest", "drive-folder.zip"], { env, cwd: work })).code).toBe(0);
+  const file = join(root, "corpus/records/da", `${ZIP}.yaml`);
+  const rec = loadRecord(readFileSync(file, "utf8"));
+  rec.origins!.push({ source: { name: "earlier" } });
+  const prior = emitRecord(rec);
+  writeFileSync(file, prior);
+  const check = await ath(["--json", "check", "--all"], { env, cwd: root });
+  expect(check.code, check.stdout).toBe(0);
+  const rows = json<{ findings: { subject: string; check: string; level: string; message: string }[] }>(check).data.findings;
+  expect(rows.filter((f) => f.check === "per testimony")).toEqual([
+    expect.objectContaining({ subject: ZIP, level: "soft", message: expect.stringContaining("origins[1]") }),
+  ]);
+  expect(rows.find((f) => f.check === "per testimony")?.message).toContain("producer");
+  expect(readFileSync(file, "utf8")).toBe(prior);
+});

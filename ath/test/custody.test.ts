@@ -16,11 +16,13 @@ import {
   localDriver,
   observedDriver,
   openIndex,
+  openLocalStore,
   type PerformDeps,
   parsePolicy,
   perform,
   type StoreDecl,
 } from "@ath/custody";
+import { blake3Hex } from "@ath/kit/hash.ts";
 import { blake3Factory } from "@ath/scanner/hasher.ts";
 import { Logger } from "@ath/scanner/log.ts";
 import { scan } from "@ath/scanner/scanner.ts";
@@ -481,4 +483,66 @@ test("sweep uses the verified managed copy after local eviction, preserves every
   expect(bad.json()).toMatchObject({ data: { stale: [{ hash, done: false, reason: expect.stringContaining("no route") }] } });
   expect(readFileSync(path, "utf8")).toBe(stale);
   expect(readFileSync(join(vault, suffix), "utf8")).toBe("corrupt");
+});
+
+for (const subject of ["artifact", "testimony", "receipt"] as const) {
+  test(`a corrupt ${subject} cannot earn a fresh verification on delivery retry`, async () => {
+    const a = await host();
+    const source = "Tide at dawn\n";
+    const hash = await blake3Hex(source);
+    const file = a.file("tide.txt", source);
+    a.file(
+      "tide.txt.testimony.yaml",
+      `subject: b3:${hash}\nproducer: {tool: test, version: "1", at: "2026-03-19T00:00:00Z"}\nsource: {name: pier}\n`,
+    );
+    const first = (await a.ok(["ingest", file])).results[0];
+    const which = subject === "artifact" ? hash : subject === "testimony" ? first.testimony[0].hash : first.receipt;
+    const tree = subject === "artifact" ? "artifacts" : "testimony";
+    const data = join(a.h, "data", "athenaeum");
+    const copy = join(data, tree, which.slice(0, 2), which);
+    const record = join(a.root, first.record);
+    const before = readFileSync(record);
+    const bad = Buffer.alloc(statSync(copy).size, 65);
+    chmodSync(copy, 0o600);
+    writeFileSync(copy, bad);
+    const retry = await a.run(["ingest", file]);
+    expect(retry.code, retry.stdout).toBe(73);
+    expect(retry.stdout).toContain("failed verification");
+    expect(readFileSync(copy)).toEqual(bad);
+    expect(readFileSync(record)).toEqual(before);
+    const index = openIndex(join(a.h, "state", "athenaeum", "index.sqlite"));
+    try {
+      expect(index.copies(which)).toEqual([expect.objectContaining({ state: "missing", verified_at: null })]);
+      expect(index.receipts({ artifact: hash })).toHaveLength(1);
+    } finally {
+      index.close();
+    }
+    // A separately recovered copy can be verified later.
+    rmSync(copy);
+    await a.ok(["ingest", file]);
+    expect(await blake3Hex(readFileSync(copy))).toBe(which);
+  });
+}
+
+test("a link or managed transfer verifies prior and temporary files, leaving corrupt bytes available for inspection", async () => {
+  const a = await host();
+  const store = openLocalStore(join(a.h, "storage"));
+  const nas = { ...decl("nas", []), id: store.id };
+  const driver = localDriver(nas, store.dir);
+  const src = a.file("input.txt", "ordinary file");
+  const bytes = readFileSync(src);
+  const hash = await blake3Hex(bytes);
+  const p = store.path("artifacts", hash);
+  const other = a.file("other", "different");
+  await expect(store.link("artifacts", hash, other, [])).rejects.toThrow("no longer hashes");
+  expect(existsSync(p)).toBe(false);
+  expect(readdirSync(join(p, ".."))).toEqual([]);
+  expect(await store.link("artifacts", hash, src, ["hardlink"])).toBe("hardlink");
+  expect(await store.link("artifacts", hash, src, [])).toBe("present");
+  writeFileSync(src, "edited in place");
+  await expect(store.link("artifacts", hash, other, [])).rejects.toThrow("failed verification");
+  await expect(driver.put("artifacts", hash, bytes)).rejects.toThrow("failed verification");
+  await expect(driver.putFile!("artifacts", hash, src)).rejects.toThrow("failed verification");
+  expect(readFileSync(p, "utf8")).toBe("edited in place");
+  expect(readdirSync(join(p, ".."))).toEqual([hash]);
 });

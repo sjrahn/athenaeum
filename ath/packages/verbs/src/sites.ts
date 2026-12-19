@@ -53,7 +53,10 @@ export interface Sites {
 }
 
 export function openSites(ctx: KitCtx, inst: Instance, index?: CustodyIndex): Sites {
-  const store = openLocalStore(ctx.host.data);
+  const store = openLocalStore(ctx.host.data, (id, tree, hash) => {
+    const prior = idx.copies(hash).find((c) => c.store === id && c.tree === tree);
+    if (prior) idx.putCopy({ ...prior, state: "missing", verified_at: null });
+  });
   const idx = index ?? custodyIndex(ctx);
   const access = loadAccess(ctx.host.config);
   const roots = chain(inst).map((x) => ({ root: x.root, name: x.config.name }));
