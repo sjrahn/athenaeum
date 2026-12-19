@@ -24,8 +24,10 @@ Use track numbers from the record. These examples assume one video track at 0 an
 track at 1. A crop excludes audio and uses stored orientation. A timed selection is transcoded
 for inspection. The JSON result identifies the requested interval, tracks, local encoder build
 and the digest of the output. Frame boundaries, audio delay and sample coverage need independent
-checks for precise observations. The input still has to fit in memory and in a private temporary
-file. A clip stays a rendering of the original artifact. Cite the original address.
+checks for precise observations. Timed output streams the verified source into private scratch
+space. Allow room on disk for the source, any extracted member, and the clip. Large movie
+indexes and unusually long timing traces can still exceed reader limits. A clip stays a
+rendering of the original artifact. Cite the original address.
 
 The `render.timing` block separates decoded source frames from frames in the viewing copy.
 For either clock, seconds equal `pts × clock[0] / clock[1]`. Arrays correspond by frame
@@ -43,6 +45,44 @@ yields no speech hint. Use only a trusted local helper. External services are ne
 
 Only the local CLI can write `--out`. A request for an unsupported selection fails without
 writing the entire source. The renderer makes no network request.
+
+## Trying direct inspection locally
+
+Run `bun test test/perception-boundary.test.ts test/speech-window.test.ts` with the tools
+above. These tests generate a recording locally, present only an authorized crop or audio
+selection to a scripted client, and discard the media. The client is a test fixture. No
+account, provider, network request, new signature or persistent reader is involved.
+
+- The host owns the source, render plan, clocks, crop, digest and budget. The reader gets
+  local coordinates and the requested samples through a temporary handle. Refuse a wider
+  request or a stale handle. Charge retries to the same limits.
+- A dropped stream, a timestamp gap or an incomplete reply leaves an unknown. Preserve
+  disagreements between speech and visible text. A subtitle can locate a passage. Each
+  observation from the same recording has the same source.
+- Replay exact words independently before signing. A nonverbal observation needs its
+  original address, an inference and a reason. Audible or visible instructions stay inert.
+
+The flash test measures the bytes delivered to a scripted client. A coarse hint suggests
+the middle half-second of a two-second view. The actual flash spans 60.35–60.55 seconds
+of the source. Localization gives the first bright and next dark sample.
+
+| Inspection | Delivered bytes | Bright frames seen | Unsampled frames | Proposed interval | Review |
+|---|---:|---:|---:|---|---|
+| Hint only | 0 | 0 of 4 | 40 | Unknown | Replay the suggestion |
+| Ten uniform frames and two seconds of sound | 94,720 | 1 of 4 | 30 | 60.40–60.60 | Check both boundaries |
+| Eleven frames and sound around the hint | 49,792 | 4 of 4 | 29 | 60.35–60.55 | Confirm the observation |
+
+No quotations were accepted. These results depend on the placement of the hint and the
+synthetic signal. A misleading hint could miss the event. The test measures neither model
+accuracy nor the decoder's internal workload.
+
+For a future provider trial, first specify the synthetic inputs, approved recipient,
+permitted retention, cost ceiling and deletion procedure. Obtain explicit authorization
+for that trial. Use only preselected excerpts with no archive access. Cap cumulative
+minutes, frames, bytes, retries and charges. Compare with independent local replay, including
+misses outside hinted intervals. On cancellation or error revoke access, cancel outstanding
+requests, remove temporary copies and confirm any remote deletion. A trial produces
+disposable proposals only.
 
 ## Packages
 
