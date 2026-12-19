@@ -363,3 +363,59 @@ test("subject names and ambiguous hash prefixes follow sections 5 and 7", () => 
   expect(shortest(ZIP, hashes)).toBe(ZIP);
   expect(resolvePrefix(ZIP, hashes)).toBe(ZIP);
 });
+
+test("incompatible surface rules name the base and never replace a usable pin or leave an unusable extension", async () => {
+  const repo = await init(join(scratch(), "law"));
+  const shape = join(repo, "corpus/shapes/rows.jsonl");
+  const rule = (op: string) => writeFileSync(shape, `${JSON.stringify({ pred: "surface", val: { form: "row", op } })}\n`);
+  rule("json.text@1");
+  git(repo, "init", "-q");
+  git(repo, "add", "-A");
+  git(repo, "commit", "-qm", "valid");
+  const ext = await init(join(scratch(), "extended"), "--extends", repo);
+  const pin = join(ext, "athenaeum.yaml");
+  const before = readFileSync(pin, "utf8");
+  for (const [op, problem] of [
+    ["new.reader@2", "not an op"],
+    ["json.text@1 invalid", "takes"],
+    ["pdf.words@1", "is a hint"],
+  ] as const) {
+    rule(op);
+    git(repo, "add", "-A");
+    git(repo, "commit", "-qm", "incompatible");
+    const at = git(repo, "rev-parse", "HEAD");
+    const repin = await ath(["instance", "repin"], { env, cwd: ext, tty: true, confirm: async () => "instance repin" });
+    expect(repin.code, repin.stderr).toBe(78);
+    for (const token of [at, "shapes/rows", problem]) expect(repin.stderr).toContain(token);
+    expect(readFileSync(pin, "utf8")).toBe(before);
+    expect((await ath(["instance", "show"], { env, cwd: ext })).code).toBe(0);
+    expect((await ath(["vocab", "check"], { env, cwd: repo })).code).toBe(1);
+    const other = join(scratch(), "other");
+    expect((await ath(["instance", "init", other, "--extends", repo], { env })).code).toBe(78);
+    expect(existsSync(join(other, "athenaeum.yaml"))).toBe(false);
+  }
+});
+
+test("support cache never hides a changed reader version or permits a downgrade on sweep", async () => {
+  const root = await init(join(scratch(), "many"));
+  const dir = join(root, "corpus/records/aa");
+  mkdirSync(dir, { recursive: true });
+  const name = (n: number) => join(dir, `aa${n.toString(16).padStart(62, "0")}.yaml`);
+  const content = (op: string) => emitRecord({ intrinsics: { op, mime: "application/zip", bytes: 100 } });
+  for (let i = 0; i < 257; i++) writeFileSync(name(i), content("zip.intrinsics@1"));
+  const run = (...cmd: string[]) => ath(["--json", ...cmd], { cwd: root, env });
+  expect((await run("instance", "check")).code).toBe(0);
+  expect((await run("instance", "show")).code).toBe(0);
+  const result = json<{ findings: { message: string }[] }>(await run("check", "--all"));
+  expect(result.data.findings.filter((f) => f.message.includes("stale, sweep"))).toHaveLength(257);
+  for (const op of ["zip.intrinsics@9", "bytes.intrinsics@9", "unknown.intrinsics@1", "wrong"]) {
+    writeFileSync(name(6), content(op));
+    for (const cmd of [["instance", "show"], ["sweep"]]) {
+      const r = await run(...cmd);
+      expect(r.code, r.stdout).toBe(78);
+    }
+    expect(readFileSync(name(6), "utf8")).toBe(content(op));
+  }
+  writeFileSync(name(6), content("zip.intrinsics@1"));
+  expect((await run("instance", "show")).code).toBe(0);
+});

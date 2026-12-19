@@ -67,12 +67,13 @@ function materialise(host: HostPaths, path: string, commit: string, where: strin
 }
 
 /** Load the instance at `root` and its chain (§19.2.1). A cycle, a missing base or commit, or a bad file is CONFIG. */
-export function openInstance(root: string, host: HostPaths): Instance {
+export function openInstance(root: string, host: HostPaths, candidate?: InstanceConfig): Instance {
   const seen: string[] = [];
   const load = (dir: string, readonly: boolean, commit?: string, origin?: string): Instance => {
     const file = join(dir, CONFIG_FILE);
-    if (!existsSync(file)) throw new AthError("CONFIG", `no ${CONFIG_FILE} at ${dir}`);
-    const config = parseConfig(readFileSync(file, "utf8"), file);
+    const proposed = !readonly ? candidate : undefined;
+    if (!proposed && !existsSync(file)) throw new AthError("CONFIG", `no ${CONFIG_FILE} at ${dir}`);
+    const config = proposed ?? parseConfig(readFileSync(file, "utf8"), file);
     if (seen.includes(config.id)) throw new AthError("CONFIG", `the chain of bases is a cycle: ${[...seen, config.id].join(" → ")}`);
     seen.push(config.id);
     let base: Instance | null = null;

@@ -2,13 +2,16 @@
 import { join } from "node:path";
 import { type CustodyIndex, type LocalStore, openIndex, openLocalStore } from "@ath/custody";
 import { type Instance, openInstance } from "@ath/engine/instance/instance.ts";
+import { requireSupport } from "@ath/engine/instance/support.ts";
 import { AthError } from "@ath/kit/errors.ts";
 import { acquireLocks } from "@ath/kit/locks.ts";
 import type { KitCtx } from "@ath/kit/types.ts";
 
-export function instanceOf(ctx: KitCtx): Instance {
+export function instanceOf(ctx: KitCtx, diagnostic?: "instance" | "vocab"): Instance {
   if (!ctx.root) throw new AthError("CONFIG", "no instance (--root, $ATHENAEUM_ROOT, or an athenaeum.yaml above the cwd)");
-  return openInstance(ctx.root, ctx.host);
+  const inst = openInstance(ctx.root, ctx.host);
+  if (!diagnostic) requireSupport(inst, ctx.host);
+  return inst;
 }
 
 export const localStore = (ctx: KitCtx): LocalStore => openLocalStore(ctx.host.data);

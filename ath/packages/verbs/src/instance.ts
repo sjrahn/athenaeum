@@ -2,7 +2,6 @@
 import { existsSync, mkdirSync, readdirSync, readFileSync } from "node:fs";
 import { basename, join, relative, resolve } from "node:path";
 import { defineContract, z } from "@ath/contracts";
-import { formatOf, intrinsicsOp, parseIntrinsicsOp } from "@ath/engine/formats/index.ts";
 import { isEntityName } from "@ath/engine/graph/entity.ts";
 import { emitConfig, type InstanceConfig, parseConfig } from "@ath/engine/instance/config.ts";
 import {
@@ -15,6 +14,7 @@ import {
   ownRecords,
   recordPath,
 } from "@ath/engine/instance/instance.ts";
+import { requireSupport } from "@ath/engine/instance/support.ts";
 import { serializeTerm } from "@ath/engine/vocab/terms.ts";
 import { defineCommand } from "@ath/kit/define.ts";
 import { AthError } from "@ath/kit/errors.ts";
@@ -65,6 +65,8 @@ export const instanceInit = defineCommand({
       if (!existsSync(join(base, CONFIG_FILE))) throw new AthError("CONFIG", `${base} holds no instance`);
       cfg.extends = { path: relative(root, base) || ".", commit: headCommit(base) };
     }
+    const inst = openInstance(root, ctx.host, cfg);
+    requireSupport(inst, ctx.host, true);
     for (const d of DIRS) mkdirSync(join(root, d), { recursive: true });
     writeAtomic(join(root, CONFIG_FILE), emitConfig(cfg));
     // a standalone instance carries the one property the tooling relies on (§11.9)
@@ -77,7 +79,6 @@ export const instanceInit = defineCommand({
           { pred: "definition", val: "an artifact that is an authoritative source for the entity that carries it" },
         ]),
       );
-    const inst = openInstance(root, ctx.host);
     return { data: { root, config: join(root, CONFIG_FILE), chain: chainOf(inst) } };
   },
   text(d, io) {
@@ -142,38 +143,8 @@ export const instanceCheck = defineCommand({
     data: z.object({ chain: z.array(chainRow), findings: z.array(finding) }),
   }),
   run(ctx) {
-    const inst = instanceOf(ctx);
-    const findings: z.input<typeof finding>[] = [];
-    for (const x of chain(inst))
-      for (const h of ownRecords(x)) {
-        let r: ReturnType<typeof ownRecord>;
-        try {
-          r = ownRecord(x, h);
-        } catch (e) {
-          findings.push({ instance: x.config.name, what: "record", detail: (e as Error).message });
-          continue;
-        }
-        if (!r?.intrinsics) continue;
-        const have = parseIntrinsicsOp(r.intrinsics.op);
-        const tool = parseIntrinsicsOp(intrinsicsOp(formatOf(String(r.intrinsics.mime))))!;
-        if (!have) findings.push({ instance: x.config.name, what: "intrinsics", detail: `${h}: \`op\` is not an intrinsics op` });
-        else if (have.name !== tool.name && have.name !== "bytes")
-          findings.push({
-            instance: x.config.name,
-            what: "intrinsics",
-            detail: `${h}: written by ${r.intrinsics.op}, which this tool does not register for ${r.intrinsics.mime}`,
-          });
-        else if (have.name === tool.name && have.version > tool.version)
-          findings.push({
-            instance: x.config.name,
-            what: "intrinsics",
-            detail: `${h}: written by ${r.intrinsics.op}, newer than this tool's ${tool.name}.intrinsics@${tool.version}`,
-          });
-      }
-    if (findings.some((f) => f.what === "intrinsics"))
-      throw new AthError("CONFIG", `this tool cannot serve the chain:\n${findings.map((f) => `  ${f.instance}: ${f.detail}`).join("\n")}`, {
-        findings,
-      });
+    const inst = instanceOf(ctx, "instance");
+    const findings = requireSupport(inst, ctx.host, true);
     return { data: { chain: chainOf(inst), findings }, exitCode: findings.length ? 1 : 0 };
   },
   text(d, io) {
@@ -206,13 +177,14 @@ export const instanceRepin = defineCommand({
     const to = headCommit(path);
     const cfg = parseConfig(readFileSync(join(inst.root, CONFIG_FILE), "utf8"), CONFIG_FILE);
     cfg.extends = { path: inst.config.extends.path, commit: to };
-    writeAtomic(join(inst.root, CONFIG_FILE), emitConfig(cfg));
-    const after = openInstance(inst.root, ctx.host);
+    const after = openInstance(inst.root, ctx.host, cfg);
+    requireSupport(after, ctx.host, true);
     const baseHolds = new Set(after.base ? chain(after.base).flatMap((x) => ownRecords(x)) : []);
     const judged = ownRecords(after).filter((h) => {
       const r = ownRecord(after, h)!;
       return baseHolds.has(h) && (r.intrinsics !== undefined || r.passes !== undefined);
     });
+    writeAtomic(join(inst.root, CONFIG_FILE), emitConfig(cfg));
     return { data: { from, to, judged } };
   },
   text(d, io) {

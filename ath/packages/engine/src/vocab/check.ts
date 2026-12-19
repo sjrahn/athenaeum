@@ -6,7 +6,7 @@
 // `owes` naming no property, a `range` naming neither a type, `artifact` nor a kind, a name an entity and a kind
 // share, a write at an identity the base holds, a `refines` cycle. Names follow §5.3.
 import { formats } from "../formats/index.ts";
-import { opProblem, parseOpRef } from "../formats/ops.ts";
+import { opNamed, opProblem, parseOpRef } from "../formats/ops.ts";
 import { selectorFamily as familyOfMime, selectorProblem } from "../select/select.ts";
 import { all, type LoadedVocabulary, one } from "./load.ts";
 import { PREDICATES, termIdentity, VOCABS, type Vocab } from "./terms.ts";
@@ -179,6 +179,7 @@ export function vocabularyCheck(lv: LoadedVocabulary, own: string, entities: Ite
             if (p) bad(p);
             else {
               const op = parseOpRef(val.op).name;
+              if (opNamed(op)?.kind !== "surface") bad(`${op} is a hint and cannot supply a surface`);
               for (const m of all(lines, "matches") as J[]) {
                 const f = isObj(m) ? formats().find((x) => x.mimes.includes(String(m.mime))) : undefined;
                 if (f?.class === "rendered") bad(`${op} reaches ${m.mime}, a rendered format, which gives no surface`);

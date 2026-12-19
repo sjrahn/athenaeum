@@ -131,7 +131,7 @@ export const vocabCheck = defineCommand({
   meta: { summary: "the vocabulary check (§17.4)", tier: "read", mutating: false },
   contract: defineContract({ key: "vocab-check", args: z.object({}), argv: {}, data: z.object({ findings: z.array(finding) }) }),
   run(ctx) {
-    const inst = instanceOf(ctx);
+    const inst = instanceOf(ctx, "vocab");
     const findings = vocabularyCheck(loadVocabulary(inst), inst.config.name, entityNames(inst));
     return { data: { findings }, exitCode: findings.length ? 1 : 0 };
   },
