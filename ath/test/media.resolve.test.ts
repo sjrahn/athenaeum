@@ -36,6 +36,13 @@ test("a media anchor selects existing tracks, non-empty time ranges and visible 
   ).toThrow("multiple audio");
 });
 
+test("a single filter graph keeps the audio and video timestamps serialized, including reversed track order", () => {
+  const plan = mediaPlan({ ...recording, constituents: [...recording.constituents].reverse() }, region("t=0,1"));
+  expect(plan.args.slice(0, 3)).toEqual(["-filter_complex_threads", "1", "-filter_complex"]);
+  expect(plan.args[3]).toMatch(/\[0:0\]trim=.*showinfo=.*\[video\];\[0:1\].*ashowinfo,.*\[audio\]/);
+  expect(plan.args.slice(4, 8)).toEqual(["-map", "[audio]", "-map", "[video]"]);
+});
+
 test("an observed sound is an inference and cannot carry a quote, authority or fabricated transcript", async () => {
   const target: Target = {
     hash: "a".repeat(64),

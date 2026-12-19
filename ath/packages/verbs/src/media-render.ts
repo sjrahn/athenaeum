@@ -51,7 +51,10 @@ export function mediaPlan(intrinsics: Intrinsics, r: Region) {
   if (!tracks.length) throw new AthError("USAGE", "no audio or video track at this address");
   const video = tracks.some((t) => t.type === "video");
   const [start, end] = r.t;
-  const args = [...tracks.flatMap((t) => ["-map", `0:${t.path}`]), "-map_metadata", "-1", "-map_chapters", "-1", "-sn", "-dn"];
+  // FFmpeg logs each showinfo frame in several writes. Independent audio and video filter
+  // threads can interleave even within a line and erase a timestamp. Run one filter graph.
+  const chains: string[] = [];
+  const args = [...tracks.flatMap((t) => ["-map", `[${t.type}]`]), "-map_metadata", "-1", "-map_chapters", "-1", "-sn", "-dn"];
   const selection = `start=${start}:end=${end}`;
   if (video) {
     const filters = [`trim=${selection}`, "showinfo=checksum=0", `setpts=PTS-${start}/TB`];
@@ -59,23 +62,16 @@ export function mediaPlan(intrinsics: Intrinsics, r: Region) {
       const [x, y, w, h] = r.bbox;
       filters.push("format=yuv444p", `crop=w=ceil(iw*${w}):h=ceil(ih*${h}):x=floor(iw*${x}):y=floor(ih*${y}):exact=1`);
     }
-    args.push(
-      "-vf",
-      filters.join(","),
-      "-c:v",
-      "libx264",
-      "-crf",
-      "12",
-      "-fps_mode",
-      "passthrough",
-      "-enc_time_base:v",
-      "filter",
-      "-movflags",
-      "+faststart",
-    );
+    const track = tracks.find((t) => t.type === "video")!;
+    chains.push(`[0:${track.path}]${filters.join(",")}[video]`);
+    args.push("-c:v", "libx264", "-crf", "12", "-fps_mode", "passthrough", "-enc_time_base:v", "filter", "-movflags", "+faststart");
   }
-  if (tracks.some((t) => t.type === "audio"))
-    args.push("-af", `asettb=1/sr,atrim=${selection},ashowinfo,asetpts=PTS-${start}/TB`, "-c:a", video ? "aac" : "pcm_s16le");
+  const audio = tracks.find((t) => t.type === "audio");
+  if (audio) {
+    chains.push(`[0:${audio.path}]asettb=1/sr,atrim=${selection},ashowinfo,asetpts=PTS-${start}/TB[audio]`);
+    args.push("-c:a", video ? "aac" : "pcm_s16le");
+  }
+  args.unshift("-filter_complex_threads", "1", "-filter_complex", chains.join(";"));
   return { start, end, tracks, video, args };
 }
 
