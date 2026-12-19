@@ -20,6 +20,7 @@ import {
   type PerformDeps,
   parsePolicy,
   perform,
+  rcloneDriver,
   type StoreDecl,
 } from "@ath/custody";
 import { oneBuffer } from "@ath/kit/fs.ts";
@@ -223,6 +224,11 @@ describe("custody", () => {
     process.env.FAKE_RCLONE_DOWN = "1";
     try {
       expect((await a.run(["custody", "status"])).code).toBe(0);
+      expect((await a.ok(["custody", "status"])).unreachable).toEqual(["offsite"]);
+      expect((await a.ok(["custody", "inventory"])).unreachable).toEqual(["offsite"]);
+      expect((await a.ok(["custody", "verify"])).unreachable).toEqual(["offsite"]);
+      const counts = (await a.ok(["store", "list"])).stores;
+      expect(counts).toContainEqual(expect.objectContaining({ name: "offsite", copies: 1, reachable: false }));
       expect((await a.run(["custody", "inventory", "offsite"])).code).toBe(71);
     } finally {
       delete process.env.FAKE_RCLONE_DOWN;
@@ -602,4 +608,70 @@ test("reconcile copies an artifact available only through the remote reader beyo
   } finally {
     oneBuffer.most = old;
   }
+});
+
+test("a switched or missing remote identity grants neither reads, writes, removal nor an authoritative empty inventory", async () => {
+  const a = await host();
+  const root = join(a.h, "remote");
+  const remote = `fake:${root}`;
+  const def = await a.ok(["store", "add", "remote", "--driver", "rclone", "--remote", remote]);
+  const file = a.file("empty.txt", "");
+  const hash = (await a.ok(["ingest", file])).results[0].hash as string;
+  const d = rcloneDriver({ ...decl("remote", []), id: def.id, driver: "rclone" }, remote);
+  const entry = join(root, "artifacts", hash.slice(0, 2), hash);
+  await d.put("artifacts", hash, new Uint8Array());
+  expect(await d.get("artifacts", hash)).toEqual(new Uint8Array());
+  expect(await d.verify!("artifacts", hash)).toEqual({ ok: true, size: 0 });
+  expect((await a.ok(["custody", "inventory", "remote"])).stores[0].present).toBe(1);
+  const marker = join(root, "store.yaml");
+  const saved = readFileSync(marker);
+  writeFileSync(marker, `id: ${crypto.randomUUID()}\nrole: managed\n`);
+  expect(await d.available()).toBe(false);
+  await expect(d.remove("artifacts", hash)).rejects.toThrow("identity");
+  await expect(d.inventory()).rejects.toThrow("identity");
+  await expect(d.get("artifacts", hash)).rejects.toThrow("identity");
+  await expect(d.putFile!("artifacts", hash, file)).rejects.toThrow("identity");
+  expect((await a.ok(["custody", "inventory"])).unreachable).toEqual(["remote"]);
+  expect((await a.ok(["custody", "plan"])).actions).toHaveLength(0);
+  expect((await a.ok(["store", "list"])).stores).toContainEqual(expect.objectContaining({ name: "remote", copies: 1, reachable: false }));
+  expect(existsSync(entry)).toBe(true);
+  writeFileSync(marker, saved);
+  expect((await a.ok(["custody", "verify", "remote"])).verified).toBe(1);
+  writeFileSync(entry, "unexpected");
+  await expect(d.put("artifacts", hash, new Uint8Array())).rejects.toThrow("failed verification");
+  expect(readFileSync(entry, "utf8")).toEqual("unexpected");
+  const wrong = "b".repeat(64);
+  await expect(d.putFile!("artifacts", wrong, file)).rejects.toThrow("did not verify as written");
+  expect(readdirSync(join(root, "artifacts", "bb"))).toEqual([]);
+});
+
+test("unsupported encryption or an invalid existing marker cannot initialize a plaintext store", async () => {
+  const a = await host();
+  const root = join(a.h, "warehouse");
+  const args = ["store", "add", "warehouse", "--path", root];
+  const stopped = await a.run([...args, "--encryption", "client"]);
+  expect(stopped.code).not.toBe(0);
+  expect(stopped.stdout).toContain("client encryption");
+  expect(existsSync(root)).toBe(false);
+  mkdirSync(root);
+  const mark = join(root, "store.yaml");
+  for (const text of ["", "id: not-a-store\n", `id: ${crypto.randomUUID()}\nrole: observed\n`]) {
+    writeFileSync(mark, text);
+    expect((await a.run(args)).code).not.toBe(0);
+    expect(readFileSync(mark, "utf8")).toBe(text);
+    expect(existsSync(join(a.root, "stores/warehouse.yaml"))).toBe(false);
+  }
+  rmSync(mark);
+  await a.ok(args);
+  const declaration = join(a.root, "stores/warehouse.yaml");
+  writeFileSync(declaration, readFileSync(declaration, "utf8").replace("encryption: none", "encryption: client"));
+  expect((await a.ok(["store", "list"])).stores).toContainEqual(
+    expect.objectContaining({
+      name: "warehouse",
+      reachable: false,
+      unavailable: expect.stringContaining("client encryption"),
+    }),
+  );
+  expect((await a.run(["custody", "inventory", "warehouse"])).stdout).toContain("client encryption");
+  expect(readdirSync(root)).toEqual(["store.yaml"]);
 });

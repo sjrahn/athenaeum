@@ -130,10 +130,18 @@ export function localDriver(decl: StoreDecl, root: string, bwlimit?: number): Dr
       for (const t of TREES) {
         const dir = join(root, t);
         if (!existsSync(dir)) continue;
-        for (const shard of readdirSync(dir))
-          for (const h of readdirSync(join(dir, shard)))
-            if (/^[0-9a-f]{64}$/.test(h)) out.push({ tree: t, hash: h, size: statSync(join(dir, shard, h)).size });
+        for (const shard of readdirSync(dir, { withFileTypes: true })) {
+          if (!shard.isDirectory() || !/^[0-9a-f]{2}$/.test(shard.name)) continue;
+          for (const entry of readdirSync(join(dir, shard.name), { withFileTypes: true })) {
+            const h = entry.name;
+            if (!/^[0-9a-f]{64}$/.test(h)) continue;
+            if (!entry.isFile() || !h.startsWith(shard.name))
+              throw new AthError("CONFLICT", `${decl.name}: invalid managed placement for ${h}`);
+            out.push({ tree: t, hash: h, size: statSync(join(dir, shard.name, h)).size });
+          }
+        }
       }
+      requireMounted();
       return out;
     },
     has: async (t, h) => existsSync(path(t, h)),
@@ -424,68 +432,99 @@ export function rcloneDriver(decl: StoreDecl, remote: string, bin = "rclone", bw
     });
     return ok ? { blake3: h.digest(), bytes: n } : null;
   };
+  const base = remote.replace(/\/$/, "");
+  const mounted = async () => {
+    const marker = await run(["cat", `${base}/store.yaml`]).catch(() => null);
+    return !!marker?.ok && isStore(decl, new TextDecoder().decode(marker.out));
+  };
+  const requireMounted = async () => {
+    if (!(await mounted())) throw new AthError("EXTERNAL", `${decl.name}: remote unavailable or store identity mismatch`);
+  };
+  const listing = async (args: string[]) => {
+    const r = await run(["lsjson", ...args]);
+    if (r.code === 3 || r.code === 4) {
+      await requireMounted();
+      return [];
+    }
+    if (!r.ok) throw new AthError("EXTERNAL", `cannot list ${decl.name}`);
+    const items = JSON.parse(new TextDecoder().decode(r.out));
+    if (!Array.isArray(items)) throw new AthError("EXTERNAL", `invalid inventory from ${decl.name}`);
+    return items as { Name: string; Path: string; Size: number }[];
+  };
+  const has = async (t: Tree, h: string) => {
+    await requireMounted();
+    return (await listing([at(t, h)])).some((entry) => entry.Name === h);
+  };
+  const upload = async (t: Tree, h: string, send: (tmp: string) => ReturnType<typeof run>) => {
+    const dest = at(t, h);
+    if (await has(t, h)) {
+      const prior = await catHash(dest);
+      if (prior?.blake3 !== h) throw new AthError("CONFLICT", `existing copy in ${decl.name} failed verification`);
+      return;
+    }
+    const tmp = `${dest}.${crypto.randomUUID()}.tmp`;
+    let published = false;
+    try {
+      if (!(await send(tmp)).ok) throw new AthError("EXTERNAL", `cannot transfer to ${decl.name}`);
+      const back = await catHash(tmp);
+      if (back?.blake3 !== h) throw new AthError("EXTERNAL", `the copy of ${h} in ${decl.name} did not verify as written`);
+      await requireMounted();
+      const mv = await run(["moveto", tmp, dest]);
+      if (!mv.ok) throw new AthError("EXTERNAL", `cannot publish a verified copy in ${decl.name}`);
+      published = true;
+    } finally {
+      if (!published && (await mounted())) await run(["deletefile", tmp]).catch(() => null);
+    }
+  };
   return {
     decl,
-    stream: (t, h, sink, signal) => cat(at(t, h), sink, signal),
-    capabilities: ["inventory", "get", "put", "remove", "stat"],
-    available: async () => {
-      const marker = await run(["cat", `${remote.replace(/\/$/, "")}/store.yaml`]).catch(() => null);
-      return !!marker?.ok && isStore(decl, new TextDecoder().decode(marker.out));
+    async stream(t, h, sink, signal) {
+      await requireMounted();
+      return cat(at(t, h), sink, signal);
     },
+    capabilities: ["inventory", "get", "put", "remove", "stat"],
+    available: mounted,
     async inventory() {
+      await requireMounted();
       const out: Present[] = [];
       for (const t of TREES) {
-        const r = await run(["lsjson", "-R", "--files-only", `${remote.replace(/\/$/, "")}/${t}`]);
-        // rclone exits 3 for a directory that is not there: an empty tree; anything else is a store not answering,
-        // which an inventory must not mistake for a store that lost everything
-        if (r.code === 3) continue;
-        if (!r.ok) throw new AthError("EXTERNAL", `rclone lsjson in ${decl.name}: ${r.err}`);
-        for (const e of JSON.parse(new TextDecoder().decode(r.out) || "[]") as { Name: string; Size: number }[])
-          if (/^[0-9a-f]{64}$/.test(e.Name)) out.push({ tree: t, hash: e.Name, size: e.Size });
+        for (const e of await listing(["-R", "--files-only", `${base}/${t}`])) {
+          if (!/^[0-9a-f]{64}$/.test(e.Name)) continue;
+          if (e.Path !== `${e.Name.slice(0, 2)}/${e.Name}` || !Number.isSafeInteger(e.Size) || e.Size < 0)
+            throw new AthError("CONFLICT", `${decl.name}: invalid managed placement for ${e.Name}`);
+          out.push({ tree: t, hash: e.Name, size: e.Size });
+        }
       }
+      await requireMounted();
       return out;
     },
-    async has(t, h) {
-      const r = await run(["lsjson", at(t, h)]);
-      return r.ok && r.out.length > 2;
-    },
+    has,
     async get(t, h) {
+      await requireMounted();
       const r = await run(["cat", at(t, h)]);
-      return r.ok && r.out.length ? r.out : null;
+      if (r.ok) return r.out;
+      if (r.code === 3 || r.code === 4) {
+        await requireMounted();
+        return null;
+      }
+      throw new AthError("EXTERNAL", `cannot read from ${decl.name}`);
     },
     async put(t, h, bytes) {
       if ((await blake3Hex(bytes)) !== h) throw new AthError("CONFLICT", `bytes hash otherwise than ${h}`);
-      const tmp = `${at(t, h)}.${process.pid}.tmp`;
-      const w = await run(["rcat", tmp], bytes);
-      if (!w.ok) throw new AthError("EXTERNAL", `rclone rcat into ${decl.name}: ${w.err}`);
-      const back = await run(["cat", tmp]);
-      if (!back.ok || (await blake3Hex(back.out)) !== h) {
-        await run(["deletefile", tmp]);
-        throw new AthError("EXTERNAL", `the copy of ${h} in ${decl.name} did not verify as written`);
-      }
-      const mv = await run(["moveto", tmp, at(t, h)]);
-      if (!mv.ok) throw new AthError("EXTERNAL", `rclone moveto in ${decl.name}: ${mv.err}`);
+      await upload(t, h, (tmp) => run(["rcat", tmp], bytes));
     },
     async verify(t, h) {
-      const listed = await run(["lsjson", at(t, h)]);
-      if (!(listed.ok && listed.out.length > 2)) return null;
+      if (!(await has(t, h))) return null;
       const r = await catHash(at(t, h));
-      return r ? { ok: r.blake3 === h, size: r.bytes } : null;
+      if (!r) throw new AthError("EXTERNAL", `cannot verify a listed copy in ${decl.name}`);
+      return { ok: r.blake3 === h, size: r.bytes };
     },
     async putFile(t, h, src) {
-      const tmp = `${at(t, h)}.${process.pid}.tmp`;
-      const w = await run(["copyto", src, tmp]);
-      if (!w.ok) throw new AthError("EXTERNAL", `rclone copyto into ${decl.name}: ${w.err}`);
-      const back = await catHash(tmp);
-      if (back?.blake3 !== h) {
-        await run(["deletefile", tmp]);
-        throw new AthError("EXTERNAL", `the copy of ${h} in ${decl.name} did not verify as written`);
-      }
-      const mv = await run(["moveto", tmp, at(t, h)]);
-      if (!mv.ok) throw new AthError("EXTERNAL", `rclone moveto in ${decl.name}: ${mv.err}`);
+      await upload(t, h, (tmp) => run(["copyto", src, tmp]));
       return "copy";
     },
     async remove(t, h) {
+      await requireMounted();
       const r = await run(["deletefile", at(t, h)]);
       if (!r.ok) throw new AthError("EXTERNAL", `rclone deletefile in ${decl.name}: ${r.err}`);
     },

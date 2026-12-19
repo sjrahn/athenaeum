@@ -59,14 +59,17 @@ export function receiptOf(bytes: Uint8Array): ReceiptRow | null {
 }
 
 /** The sites a verb works on: one named store, or every one this host reaches; the unreachable are named. */
-function chosen(s: Sites, name: string | undefined): { sites: Site[]; unreachable: string[] } {
-  if (name) {
-    const site = s.named(name);
-    if (!site.driver)
-      throw new AthError("EXTERNAL", `${name} is not reachable from this host: access.yaml says nothing of ${site.decl.id}`);
-    return { sites: [site], unreachable: [] };
+async function chosen(s: Sites, name: string | undefined) {
+  const sites: Site[] = [];
+  const unreachable: string[] = [];
+  for (const site of name ? [s.named(name)] : s.sites) {
+    if (site.driver && (await site.driver.available().catch(() => false))) sites.push(site);
+    else if (name) {
+      if (site.decl.encryption === "client") throw new AthError("CONFIG", `${name}: client encryption is unsupported on this host`);
+      throw new AthError("EXTERNAL", `${name}: store unavailable or identity mismatch, check the mount and access configuration`);
+    } else unreachable.push(site.decl.name);
   }
-  return { sites: s.sites.filter((x) => x.driver), unreachable: s.sites.filter((x) => !x.driver).map((x) => x.decl.name) };
+  return { sites, unreachable };
 }
 
 /** A byte count in GiB, to one decimal. */
@@ -74,6 +77,8 @@ const gib = (n: number) => `${(n / 2 ** 30).toFixed(1)} GiB`;
 
 /** Everything the planning verbs need: the holdings with labels and copies, the local store's fill, free space. */
 async function world(ctx: KitCtx, s: Sites) {
+  const { sites, unreachable } = await chosen(s, undefined);
+  const online = s.sites.map((x) => (sites.includes(x) ? x : { ...x, driver: null }));
   const res = resolver(ctx, s.inst, s.index);
   const vw = viewer(s.inst, res.resolve);
   const held = await holdingsOf(s, vw.vocab.vocab, (h) => vw.shapeOf(h));
@@ -87,7 +92,7 @@ async function world(ctx: KitCtx, s: Sites) {
         .reduce((n, c) => n + c.size, 0),
     );
   const free = new Map<string, number>();
-  for (const site of s.sites) {
+  for (const site of sites) {
     if (!site.driver || site.decl.role !== "managed") continue;
     if (site.decl.capacity !== undefined) free.set(site.decl.id, site.decl.capacity - (used.get(site.decl.id) ?? 0));
     else {
@@ -101,13 +106,13 @@ async function world(ctx: KitCtx, s: Sites) {
     capacity: s.local.capacity ?? null,
   };
   if (s.local.evict !== undefined) local.evict = s.local.evict;
-  if (local.capacity === null) {
-    const st = await s.sites[0]!.driver!.stat();
+  if (local.capacity === null && online[0]?.driver) {
+    const st = await online[0].driver.stat();
     if (st.used !== undefined && st.free !== undefined) local = { ...local, used: st.used, capacity: st.used + st.free };
   }
   const now = ctx.wall.now();
   const deps: PerformDeps = {
-    sites: s.sites,
+    sites: online,
     index: s.index,
     policies: s.policies,
     fetch: async (h, tree, avoid) => (await res.resolve(h, tree, avoid)).bytes,
@@ -120,7 +125,7 @@ async function world(ctx: KitCtx, s: Sites) {
     },
     now: () => ctx.wall.now(),
   };
-  return { held, used, free, local, now, deps };
+  return { held, used, free, local, now, deps, unreachable };
 }
 
 const findingRow = z.object({
@@ -161,7 +166,7 @@ export const custodyInventory = defineCommand({
   async run(ctx, a) {
     const s = openSites(ctx, instanceOf(ctx));
     try {
-      const { sites, unreachable } = chosen(s, a.store);
+      const { sites, unreachable } = await chosen(s, a.store);
       const stores = [];
       for (const site of sites) stores.push({ store: site.decl.name, ...(await inventory(site, s.index, receiptOf)) });
       return { data: { stores, unreachable } };
@@ -192,7 +197,7 @@ export const custodyVerify = defineCommand({
     const inst = instanceOf(ctx);
     const s = openSites(ctx, inst);
     try {
-      const { sites, unreachable } = chosen(s, a.store);
+      const { sites, unreachable } = await chosen(s, a.store);
       const res = resolver(ctx, inst, s.index);
       const restored: { store: string; hash: string }[] = [];
       const deps = {
@@ -259,7 +264,7 @@ export const custodyStatus = defineCommand({
       const w = await world(ctx, s);
       const findings = status(w.held, { sites: s.sites, policies: s.policies, now: w.now }, w.used);
       return {
-        data: { holdings: w.held.length, findings, unreachable: s.sites.filter((x) => !x.driver).map((x) => x.decl.name) },
+        data: { holdings: w.held.length, findings, unreachable: w.unreachable },
         ...(findings.length ? { exitCode: 1 } : {}),
       };
     } finally {
@@ -288,7 +293,7 @@ export const custodyPlan = defineCommand({
     const s = openSites(ctx, instanceOf(ctx), custodyIndex(ctx));
     try {
       const w = await world(ctx, s);
-      const p = plan(w.held, { sites: s.sites, policies: s.policies, now: w.now, local: w.local, free: w.free });
+      const p = plan(w.held, { sites: w.deps.sites, policies: s.policies, now: w.now, local: w.local, free: w.free });
       return { data: { actions: p.actions.map(strip), unmet: p.unmet } };
     } finally {
       s.index.close();
@@ -322,7 +327,7 @@ export const custodyReconcile = defineCommand({
     const s = openSites(ctx, instanceOf(ctx), custodyIndex(ctx));
     try {
       const w = await world(ctx, s);
-      const p = plan(w.held, { sites: s.sites, policies: s.policies, now: w.now, local: w.local, free: w.free });
+      const p = plan(w.held, { sites: w.deps.sites, policies: s.policies, now: w.now, local: w.local, free: w.free });
       const progress = progressOf(ctx.events, "reconcile", p.actions.length);
       let copied = 0;
       let failures = 0;

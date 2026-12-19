@@ -10,7 +10,7 @@ import { AthError } from "@ath/kit/errors.ts";
 import { writeAtomic } from "@ath/kit/fs.ts";
 import { UUID } from "@ath/kit/root.ts";
 import { runLocal } from "@ath/kit/spawn.ts";
-import { custodyIndex, instanceOf } from "./context.ts";
+import { instanceOf } from "./context.ts";
 import { openSites } from "./sites.ts";
 
 const NAME = /^[a-z0-9][a-z0-9-]*$/;
@@ -18,10 +18,14 @@ const NAME = /^[a-z0-9][a-z0-9-]*$/;
 /** Where a store keeps its id: a managed directory at its root, an observed tree beside its scanner's manifest. */
 const markerOf = (role: string, path: string) => (role === "observed" ? join(path, ".athenaeum", "store.yaml") : join(path, "store.yaml"));
 
-const idIn = (text: string | null): string | null => {
-  if (!text) return null;
-  const id = (Bun.YAML.parse(text) as { id?: unknown } | null)?.id;
-  return typeof id === "string" && UUID.test(id) ? id : null;
+const idIn = (text: string, role: string): string => {
+  try {
+    const m = Bun.YAML.parse(text) as { id?: unknown; role?: unknown } | null;
+    if (typeof m?.id === "string" && UUID.test(m.id) && (m.role === undefined || m.role === role)) return m.id;
+  } catch {
+    /* Leave the marker untouched. */
+  }
+  throw new AthError("CONFLICT", "the existing store marker is invalid or names a different role");
 };
 
 export const storeAdd = defineCommand({
@@ -74,6 +78,8 @@ export const storeAdd = defineCommand({
     const inst = instanceOf(ctx);
     if (!NAME.test(a.name) || a.name === "local")
       throw new AthError("USAGE", `'${a.name}' is no store name: lowercase letters, digits, dashes; not local`);
+    if (a.encryption === "client") throw new AthError("CONFIG", "client encryption is unsupported on this host. No store was created");
+    if (a.path && a.remote) throw new AthError("USAGE", "supply only the driver's own --path or --remote");
     const file = join(inst.root, "stores", `${a.name}.yaml`);
     if (existsSync(file)) throw new AthError("CONFLICT", `the instance already declares a store ${a.name}`);
     if (a.driver === "local" && !a.path) throw new AthError("USAGE", "a local store names its --path");
@@ -84,10 +90,11 @@ export const storeAdd = defineCommand({
     let existing: string | null;
     if (path) {
       const m = markerOf(a.role, path);
-      existing = idIn(existsSync(m) ? readFileSync(m, "utf8") : null);
+      existing = existsSync(m) ? idIn(readFileSync(m, "utf8"), a.role) : null;
     } else {
       const r = runLocal(["rclone", "cat", `${a.remote!.replace(/\/$/, "")}/store.yaml`], { allowFail: true });
-      existing = r.code === 0 ? idIn(new TextDecoder().decode(r.stdout)) : null;
+      if (![0, 3, 4].includes(r.code)) throw new AthError("EXTERNAL", "cannot establish the remote store identity");
+      existing = r.code === 0 ? idIn(new TextDecoder().decode(r.stdout), a.role) : null;
     }
     const id = existing ?? crypto.randomUUID();
     const decl: StoreDecl = {
@@ -104,9 +111,9 @@ export const storeAdd = defineCommand({
     if (a.capacity) text += `capacity: ${a.capacity}\n`;
     if (a.evict) text += `evict: {above: ${a.evict}}\n`;
     parseStore(a.name, text, `stores/${a.name}.yaml`); // the declaration as written must load
-    const sites = openSites(ctx, inst, custodyIndex(ctx));
+    const sites = openSites(ctx, inst);
     try {
-      if (sites.sites.some((s) => s.decl.id === id && s.decl.instance === inst.config.name))
+      if (sites.sites.some((s) => s.decl.id === id && (s.decl.instance === inst.config.name || s.decl.name === "local")))
         throw new AthError(
           "CONFLICT",
           `the store at ${path ?? a.remote} is already declared, as ${sites.sites.find((s) => s.decl.id === id)!.decl.name}`,
@@ -142,6 +149,7 @@ const storeRow = z.object({
   tags: z.array(z.string()),
   cost: z.number(),
   reachable: z.boolean(),
+  unavailable: z.string().optional(),
   copies: z.number(),
   bytes: z.number(),
   /** An observed tree's latest finished scan. */
@@ -171,6 +179,7 @@ export const storeList = defineCommand({
           tags: x.decl.tags,
           cost: x.decl.cost,
           reachable: x.driver ? await x.driver.available() : false,
+          ...(x.decl.encryption === "client" ? { unavailable: "client encryption unsupported on this host" } : {}),
           copies: held.length,
           bytes: held.reduce((n, c) => n + c.size, 0),
           ...(generation !== undefined ? { generation } : {}),
@@ -184,7 +193,7 @@ export const storeList = defineCommand({
   text(d, io) {
     for (const s of d.stores)
       io.out(
-        `${s.name.padEnd(12)} ${s.role.padEnd(8)} ${s.reachable ? "reachable  " : "unreachable"}  ${String(s.copies).padStart(6)} copies  [${s.tags.join(", ")}]${s.instance ? `  (${s.instance})` : ""}\n`,
+        `${s.name.padEnd(12)} ${s.role.padEnd(8)} ${s.reachable ? "reachable  " : "unreachable"}  ${String(s.copies).padStart(6)} copies  [${s.tags.join(", ")}]${s.instance ? `  (${s.instance})` : ""}${s.unavailable ? `  ${s.unavailable}` : ""}\n`,
       );
   },
 });
