@@ -1,4 +1,4 @@
-// Derived reverse lookup (§12). Cache the original constituent trees by shard. An entry never supplies
+// Derived reverse lookup (§12). Cache constituent trees and holding summaries by shard. An entry never supplies
 // artifact bytes, statements or testimony. A missing, damaged, or stale shard is rebuilt on demand.
 import { readFileSync, statSync } from "node:fs";
 import { join } from "node:path";
@@ -6,7 +6,7 @@ import { writeAtomic } from "@ath/kit/fs.ts";
 import { sha256Hex } from "@ath/kit/hash.ts";
 import type { Instance } from "./instance.ts";
 
-type Item = [string, unknown[]];
+type Item<T> = [string, T];
 const tracked = new WeakMap<Instance, { dir: string; stamps: Record<string, { stamp: string }> }>();
 const max = 128 * 1024 * 1024;
 
@@ -17,7 +17,7 @@ export function invalidateRoutes(i: Instance) {
   tracked.delete(i);
 }
 
-function load(file: string, id: string): Item[] | undefined {
+function load<T>(file: string, id: string, valid: (row: unknown) => boolean): Item<T>[] | undefined {
   try {
     const n = statSync(file, { throwIfNoEntry: false })?.size;
     if (!n || n > max || n < 132) return;
@@ -26,8 +26,7 @@ function load(file: string, id: string): Item[] | undefined {
     const body = buf.subarray(130);
     if (sha256Hex(body) !== buf.subarray(65, 129).toString()) return;
     const items: unknown = JSON.parse(body.toString());
-    if (Array.isArray(items) && items.every((x) => Array.isArray(x) && typeof x[0] === "string" && Array.isArray(x[1])))
-      return items as Item[];
+    if (Array.isArray(items) && items.every((x) => Array.isArray(x) && typeof x[0] === "string" && valid(x[1]))) return items as Item<T>[];
   } catch {
     /* read from records */
   }
@@ -39,11 +38,32 @@ export function visitConstituents(
   members: (hash: string) => unknown,
   accept: (hash: string, items: unknown[]) => void,
 ) {
+  visitShards(
+    i,
+    held,
+    "",
+    Array.isArray,
+    (hash) => {
+      const items = members(hash);
+      return Array.isArray(items) && items.length ? items : null;
+    },
+    accept,
+  );
+}
+
+export function visitShards<T>(
+  i: Instance,
+  held: Iterable<string>,
+  folder: string,
+  valid: (row: unknown) => boolean,
+  read: (hash: string) => T | null,
+  accept: (hash: string, row: T) => void,
+) {
   const cache = tracked.get(i);
   if (!cache) {
     for (const h of held) {
-      const cs = members(h);
-      if (Array.isArray(cs)) accept(h, cs);
+      const row = read(h);
+      if (row !== null) accept(h, row);
     }
     return;
   }
@@ -58,14 +78,14 @@ export function visitConstituents(
     g.push(h);
   }
   for (const [key, hashes] of groups) {
-    const file = join(cache.dir, `${key}.json`);
+    const file = join(cache.dir, folder, `${key}.json`);
     const id = sha256Hex(Buffer.from(hashes.map((h) => h + cache.stamps[h]?.stamp).join("\n")));
-    let group = load(file, id);
+    let group = load<T>(file, id, valid);
     if (!group) {
       group = [];
       for (const h of hashes) {
-        const cs = members(h);
-        if (Array.isArray(cs) && cs.length) group.push([h, cs]);
+        const row = read(h);
+        if (row !== null) group.push([h, row]);
       }
       try {
         const body = Buffer.from(JSON.stringify(group));

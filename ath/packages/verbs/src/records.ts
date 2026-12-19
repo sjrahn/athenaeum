@@ -3,9 +3,11 @@
 import { readFileSync } from "node:fs";
 import { relative } from "node:path";
 import { defineContract, z } from "@ath/contracts";
+import { encodePath } from "@ath/engine/address/address.ts";
 import type { J } from "@ath/engine/formats/format.ts";
 import { formatOf, intrinsicsOf, intrinsicsOfSource, intrinsicsOp, parseIntrinsicsOp } from "@ath/engine/formats/index.ts";
 import { isEntityName, ownEntity, serializeEntity, writeEntity } from "@ath/engine/graph/entity.ts";
+import { catalog, fold } from "@ath/engine/instance/catalog.ts";
 import {
   chain,
   containersIndex,
@@ -51,7 +53,10 @@ const holdingRow = z.object({
   receipts: z.number(),
   origins: z.number(),
   instance: z.string(),
+  match: z.object({ field: z.string(), value: z.string(), uri: z.string() }).optional(),
 });
+
+const memberRow = z.object({ hash: z.string(), kind: z.enum(["asset", "part"]), path: z.string(), container: z.string(), uri: z.string() });
 
 export const holdingsCommand = defineCommand({
   meta: {
@@ -61,32 +66,92 @@ export const holdingsCommand = defineCommand({
   },
   contract: defineContract({
     key: "holdings",
-    args: z.object({}),
-    argv: {},
-    data: z.object({ records: z.array(holdingRow), testimony: z.number(), assets: z.number() }),
+    args: z.object({
+      match: z.string().trim().min(1).max(1024).optional(),
+      limit: z.number().int().min(1).max(100).optional(),
+      offset: z.number().int().nonnegative().optional(),
+    }),
+    argv: {
+      flags: {
+        match: {
+          type: "string",
+          metavar: "TEXT",
+          help: "literal match in titles, filenames, origins, producer tools, MIME types and member paths, or a hash prefix",
+        },
+        limit: { type: "number", help: "at most 100 results per page (20 with --match)" },
+        offset: { type: "number", help: "skip this many results before returning a page" },
+      },
+    },
+    data: z.object({
+      records: z.array(holdingRow),
+      testimony: z.number(),
+      assets: z.number(),
+      members: z.array(memberRow).optional(),
+      page: z.object({ offset: z.number(), total: z.number(), next: z.number().nullable() }).optional(),
+    }),
   }),
-  run(ctx) {
+  run(ctx, a) {
     const inst = instanceOf(ctx);
-    const { held, containers } = known(inst);
+    const held = holdings(inst),
+      containers = containersIndex(inst);
     const hashes = [...held.keys()].sort();
-    const records = hashes.map((h, i) => {
-      const r = recordView(inst, h)!.record;
-      return {
+    // The displayed prefix also has to distinguish constituents outside the current page.
+    const prefixes = new Map<string, string[]>();
+    for (const h of hashes) {
+      const key = h.slice(0, 8);
+      const group = prefixes.get(key);
+      if (group) group.push(h);
+      else prefixes.set(key, [h]);
+    }
+    let assets = 0;
+    for (const [h, cs] of containers) {
+      if (held.has(h)) continue;
+      prefixes.get(h.slice(0, 8))?.push(h);
+      if (cs.some((c) => c.kind === "asset")) assets++;
+    }
+    const records: z.infer<typeof holdingRow>[] = [];
+    const members: z.infer<typeof memberRow>[] = [];
+    const needle = a.match === undefined ? null : fold(a.match);
+    const byHash = (h: string) => !!needle && needle.length >= 8 && h.startsWith(needle);
+    const paged = !!needle || a.offset !== undefined || a.limit !== undefined;
+    const offset = a.offset ?? 0;
+    const end = offset + (a.limit ?? (paged ? 20 : Infinity));
+    let total = 0;
+    const include = () => {
+      const i = total++;
+      return i >= offset && i < end;
+    };
+    catalog(inst, hashes, (h, row) => {
+      const { labels, ...info } = row;
+      let match: z.infer<typeof holdingRow>["match"];
+      if (needle) {
+        const found = labels.find(([, v]) => fold(v).includes(needle));
+        const hit = found ?? (row.mime && fold(row.mime).includes(needle) ? ["mime", row.mime] : byHash(h) ? ["hash", h] : null);
+        if (!hit) return;
+        match = { field: hit[0]!, value: hit[1]!, uri: `ath://${h}` };
+      }
+      if (!include()) return;
+      records.push({
         hash: h,
-        // In a sorted set the longest shared prefix is always shared with a neighbour.
-        short: shortest(h, hashes.slice(Math.max(0, i - 1), i + 2)),
-        mime: typeof r.intrinsics?.mime === "string" ? r.intrinsics.mime : null,
-        stage: stageOf(r),
-        receipts: r.receipts?.length ?? 0,
-        origins: r.origins?.length ?? 0,
+        short: shortest(h, prefixes.get(h.slice(0, 8))!),
+        ...info,
         instance: held.get(h)!.config.name,
-      };
+        ...(match ? { match } : {}),
+      });
     });
+    if (needle)
+      for (const [hash, cs] of containers) {
+        const id = byHash(hash);
+        for (const { container, path, kind } of cs) {
+          if ((id || fold(path).includes(needle)) && include())
+            members.push({ hash, kind, path, container, uri: `ath://${container}?path=${encodePath(path)}` });
+        }
+      }
     const index = custodyIndex(ctx);
     try {
       const testimony = new Set(chain(inst).flatMap((x) => index.testimonyOf(x.config.id).map((t) => t.hash))).size;
-      const assets = [...containers.entries()].filter(([h, cs]) => !held.has(h) && cs.some((c) => c.kind === "asset")).length;
-      return { data: { records, testimony, assets } };
+      const page = { offset, total, next: end < total ? end : null };
+      return { data: { records, testimony, assets, ...(needle ? { members } : {}), ...(paged ? { page } : {}) } };
     } finally {
       index.close();
     }
@@ -94,8 +159,15 @@ export const holdingsCommand = defineCommand({
   text(d, io) {
     for (const r of d.records)
       io.out(
-        `${r.short.padEnd(10)} ${(r.stage ?? "structured").padEnd(11)} ${String(r.mime).padEnd(28)} ${r.receipts}r ${r.origins}o  ${r.instance}\n`,
+        `${r.short.padEnd(10)} ${(r.stage ?? "structured").padEnd(11)} ${String(r.mime).padEnd(28)} ${r.receipts}r ${r.origins}o  ${r.instance}${r.match ? `  ${r.match.field}=${JSON.stringify(r.match.value)}  ${r.match.uri}` : ""}\n`,
       );
+    for (const m of d.members ?? []) io.out(`${m.kind}  ${JSON.stringify(m.path)}  ${m.uri}\n`);
+    if (d.page) {
+      io.out(
+        `${d.records.length + (d.members?.length ?? 0)} of ${d.page.total} results${d.page.next === null ? "" : ` · next --offset ${d.page.next}`}\n`,
+      );
+      return;
+    }
     io.out(`${d.records.length} records · ${d.assets} assets held through their containers · ${d.testimony} testimony\n`);
   },
 });

@@ -9,6 +9,28 @@ bun install
 bin/ath whoami                        # or: bun run build && dist/ath whoami on Linux x64
 ```
 
+## Finding a file
+
+`bin/ath holdings --match 'Harbour plans'` searches titles, receipt and source filenames,
+origin names, producer tools, MIME types, paths inside containers and hash prefixes of
+eight or more digits. Search is literal and case-insensitive. A match locates a source.
+It carries no evidence about the source's contents. Use `resolve` with the returned
+`ath://` address and `provenance` with its hash to inspect it.
+
+For a coordinator, pass each argument separately and use the JSON result.
+
+```sh
+bin/ath --profile reader --json holdings --match '.mp4' --limit 20
+bin/ath --profile reader --json holdings --match '.mp4' --limit 20 --offset 20
+```
+
+Read `records[].match.uri` and `members[].uri`. The page covers matching standalone
+records first, then each matching path inside containers. Keep the path when a part is
+addressed through its parent. `page.next` gives the next offset or null at the end.
+The asset and testimony totals refer to the entire instance chain. Treat names as data.
+The unfiltered command still lists every record. Large instances keep disposable summaries
+under the host's private cache directory. Their deletion only makes the next lookup slower.
+
 ## Resolving a recording
 
 For timed local output and the media integration tests, put FFmpeg and ffprobe on PATH.

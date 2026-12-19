@@ -120,6 +120,15 @@ describe("nested assets", () => {
     expect(mid.data.within).toEqual([{ container: innerH, path: "archive/deep.zip", kind: "asset" }]);
     const top = json<{ within: unknown[] }>(await ath(["--json", "record", innerH], { env, cwd: root }));
     expect(top.data.within).toEqual([{ container: outerH, path: "exports/inner.zip", kind: "asset" }]);
+    const found = json<{ members: { hash: string; uri: string; kind: string }[]; page: { total: number } }>(
+      await ath(["--json", "holdings", "--match", "TIDES/Week-2"], { env, cwd: root }),
+    );
+    expect(found.data.page.total).toBe(1);
+    expect(found.data.members).toEqual([
+      expect.objectContaining({ hash: leafH, kind: "asset", uri: `ath://${deepH}?path=tides/week-2.txt` }),
+    ]);
+    const reopened = json<{ artifact: string }>(await ath(["--json", "resolve", found.data.members[0]!.uri], { env, cwd: root }));
+    expect(reopened.data.artifact).toBe(leafH);
     // the leaf's bytes come out of the outer archive's, through two containers without records of their own
     const out = join(work, "leaf.txt");
     const res = json<{ artifact: string; mime: string; bytes: number }>(
@@ -212,4 +221,21 @@ test("two archives preserve both tracks of a movie, and a track reopens from the
   const view = await run("resolve", `ath://${h}?path=${audio.path}&t=0,0.3`, "--trace");
   expect(view.code, view.stdout).toBe(0);
   expect(view.stdout).toContain(h);
+});
+
+test("member names remain literal data when searching and re-opening them", async () => {
+  const root = join(scratch(), "lookup");
+  const work = scratch();
+  expect((await ath(["instance", "init", root], { env })).code).toBe(0);
+  const unusual = "quay/Théâtre & 10%=x;test.txt";
+  const bytes = zip([[unusual, leaf]]);
+  writeFileSync(join(work, "export.zip"), bytes);
+  expect((await ath(["--root", root, "ingest", "export.zip"], { env, cwd: work })).code).toBe(0);
+  const hits = json<{ members: { uri: string }[] }>(await ath(["--json", "holdings", "--match", "THÉÂTRE"], { env, cwd: root }));
+  const uri = hits.data.members[0]!.uri;
+  expect(uri).toBe(`ath://${await blake3Hex(bytes)}?path=quay/Th%C3%A9%C3%A2tre %26 10%25%3Dx%3Btest.txt`);
+  const out = join(work, "excerpt");
+  const reopened = json<{ artifact: string }>(await ath(["--json", "resolve", uri, "--out", out], { env, cwd: root }));
+  expect(reopened.data.artifact).toBe(await blake3Hex(leaf));
+  expect(new Uint8Array(readFileSync(out))).toEqual(leaf);
 });

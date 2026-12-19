@@ -467,3 +467,95 @@ test("the container lookup survives deletion or damage and invalidates on edits,
   writeRecord(fresh, name(1), record("third.mp4"));
   expect(containersIndex(fresh).get(child)?.[1]?.path).toBe("third.mp4");
 });
+
+test("holdings matches a literal title, a receipt name or an origin and returns bounded pages of member routes", async () => {
+  const root = await init(join(scratch(), "lookup"));
+  const work = stage("drive-folder.zip", "drive-folder.zip.testimony.yaml");
+  writeFileSync(join(work, "Cafe\u0301 & sea.html"), "<!doctype html><html><title>Early FoG</title><body>Other text</body></html>");
+  const ingest = await ath(["--root", root, "ingest", "drive-folder.zip", "Cafe\u0301 & sea.html"], { env, cwd: work });
+  expect(ingest.code, ingest.stderr).toBe(0);
+  type Matches = {
+    records: { hash: string; match: { field: string; value: string; uri: string } }[];
+    members: { hash: string; container: string; uri: string }[];
+    page: { total: number; offset: number; next: number | null };
+  };
+  const call = (...flags: string[]) => ath(["--json", "--profile", "reader", "holdings", ...flags], { env, cwd: root });
+  const find = async (q: string, ...args: string[]) => {
+    const result = await call("--match", q, ...args);
+    expect(result.code, result.stdout).toBe(0);
+    return json<Matches>(result).data;
+  };
+  const title = await find("early fog");
+  expect(title.records[0]?.match.field).toBe("title");
+  const name = await find("CAFÉ");
+  expect(name.records[0]?.match.field).toBe("name");
+  expect(name.records[0]?.hash).toBe(title.records[0]?.hash);
+  expect(name.records[0]?.match.uri).toBe(`ath://${name.records[0]!.hash}`);
+  const producer = await find("google-drive-export");
+  expect(producer.records[0]?.match.field).toBe("producer");
+  expect(producer.records[0]?.hash).toBe(ZIP);
+  expect((await find("application/zip")).records[0]?.hash).toBe(ZIP);
+  expect((await find(ZIP.slice(0, 9))).records[0]?.hash).toBe(ZIP);
+  expect((await find("example.invalid")).page.total).toBe(0);
+  expect((await find(".*")).page.total).toBe(0);
+  const all = await find("Harbour plans/");
+  expect(all.members.length).toBeGreaterThan(1);
+  const first = await find("harbour PLANS/", "--limit", "1");
+  expect(first.page).toEqual({ offset: 0, total: all.members.length, next: 1 });
+  const rest = await find("harbour plans/", "--offset", "1");
+  expect(rest.page.next).toBeNull();
+  expect(first.members.concat(rest.members)).toEqual(all.members);
+  const hit = all.members.find((m) => m.hash.startsWith("7ce98d2c"))!;
+  expect(hit.container).toBe(ZIP);
+  const res = json<{ artifact: string }>(await ath(["--json", "resolve", hit.uri], { env, cwd: root }));
+  expect(res.data.artifact).toBe(hit.hash);
+  for (const args of [
+    ["--limit", "0"],
+    ["--limit", "110"],
+    ["--offset", "-1"],
+    ["--match", "  "],
+  ])
+    expect((await call(...args)).code).not.toBe(0);
+  const regular = json<Matches>(await call()).data;
+  expect(regular.records).toHaveLength(2);
+  expect(regular).not.toHaveProperty("page");
+  expect(regular).not.toHaveProperty("members");
+  const printed = await ath(["holdings", "--match", "café"], { env, cwd: root });
+  expect(printed.stdout).toEndWith("1 of 1 results\n");
+});
+
+test("holding summaries follow replacements and cache loss, and a displayed prefix also excludes member collisions", async () => {
+  const { openInstance, writeRecord } = await import("@ath/engine/instance/instance.ts");
+  const dir = scratch();
+  const root = await init(join(dir, "catalog"));
+  const local = { ...env, XDG_CACHE_HOME: join(dir, "cache") };
+  const host = hostPaths({ ...process.env, ...local });
+  const inst = openInstance(root, host);
+  const first = `01234567a${"0".repeat(55)}`;
+  const child = `01234567b${"0".repeat(55)}`;
+  const record = (title: string) => ({
+    intrinsics: {
+      op: "zip.intrinsics@3",
+      mime: "application/zip",
+      bytes: 25,
+      title,
+      constituents: [{ path: "nested/file", kind: "asset", blake3: child }],
+    },
+  });
+  writeRecord(inst, first, record("locate first"));
+  for (let i = 0; i < 256; i++) writeRecord(inst, `bb${i.toString(16).padStart(62, "0")}`, record("remaining"));
+  const read = async () =>
+    json<{ records: { short: string }[]; page: { total: number } }>(
+      await ath(["--json", "holdings", "--match", "locate"], { env: local, cwd: root }),
+    ).data;
+  expect((await read()).records.map((x) => x.short)).toEqual(["01234567a"]);
+  const file = join(host.cache, "containers-v1", inst.config.id, "holdings-v1", "01.json");
+  const body = readFileSync(file);
+  writeFileSync(file, body.subarray(0, -4));
+  expect((await read()).page.total).toBe(1);
+  expect(readFileSync(file).equals(body)).toBe(true);
+  unlinkSync(file);
+  expect((await read()).page.total).toBe(1);
+  writeRecord(inst, first, record("retire first"));
+  expect((await read()).page.total).toBe(0);
+});
