@@ -12,7 +12,8 @@ const ALLOWED: Record<string, string[]> = {
   engine: ["kit", "contracts"],
   custody: ["kit", "contracts"],
   scanner: ["kit"],
-  verbs: ["kit", "contracts", "engine", "custody", "scanner"],
+  inspector: ["kit", "engine", "custody"],
+  verbs: ["kit", "contracts", "engine", "custody", "scanner", "inspector"],
   daemon: ["kit", "contracts"],
   cli: ["kit", "contracts", "verbs", "daemon"],
 };
@@ -20,8 +21,8 @@ const ALLOWED: Record<string, string[]> = {
 function files(dir: string): string[] {
   return readdirSync(dir).flatMap((n) => {
     const p = join(dir, n);
-    if (n === "node_modules" || n === "fixtures") return [];
-    return statSync(p).isDirectory() ? files(p) : p.endsWith(".ts") ? [p] : [];
+    if (n === "node_modules" || n === "fixtures" || n === "vendor") return [];
+    return statSync(p).isDirectory() ? files(p) : /\.[jt]s$/.test(p) ? [p] : [];
   });
 }
 

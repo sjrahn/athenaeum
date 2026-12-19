@@ -10,6 +10,7 @@
         "@ath/custody": "workspace:*",
         "@ath/daemon": "workspace:*",
         "@ath/engine": "workspace:*",
+        "@ath/inspector": "workspace:*",
         "@ath/kit": "workspace:*",
         "@ath/scanner": "workspace:*",
         "@ath/verbs": "workspace:*",
@@ -44,6 +45,9 @@
     "packages/engine": {
       "name": "@ath/engine",
     },
+    "packages/inspector": {
+      "name": "@ath/inspector",
+    },
     "packages/kit": {
       "name": "@ath/kit",
     },
@@ -68,6 +72,8 @@
     "@ath/daemon": ["@ath/daemon@workspace:packages/daemon"],
 
     "@ath/engine": ["@ath/engine@workspace:packages/engine"],
+
+    "@ath/inspector": ["@ath/inspector@workspace:packages/inspector"],
 
     "@ath/kit": ["@ath/kit@workspace:packages/kit"],
 

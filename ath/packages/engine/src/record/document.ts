@@ -225,7 +225,7 @@ export function parseInput(text: string): unknown {
 /** Small edits always use the strict loader. On a large projection the native decoder is enough
  * only if re-emission reproduces every byte, including every key. Anything else takes the strict path. */
 function parseRecord(text: string): unknown {
-  if (text.length > 2048 && text.startsWith("intrinsics:\n")) {
+  if (typeof Bun !== "undefined" && text.length > 2048 && text.startsWith("intrinsics:\n")) {
     try {
       const fast = Bun.YAML.parse(text) as RecordDoc;
       if (emitRecord(fast) === text) return fast;

@@ -75,7 +75,14 @@ export function parseVcard(bytes: Uint8Array): VcardDoc {
       break;
     }
     i = end;
-    const text = utf8.decode(Buffer.concat(parts));
+    // Concatenate bytes before decoding. A fold may split a multibyte character.
+    const line = new Uint8Array(parts.reduce((length, part) => length + part.length, 0));
+    let offset = 0;
+    for (const part of parts) {
+      line.set(part, offset);
+      offset += part.length;
+    }
+    const text = utf8.decode(line);
     if (!text.trim()) continue;
     const colon = (() => {
       let q = false;

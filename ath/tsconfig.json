@@ -10,6 +10,7 @@
       "bun"
     ],
     "moduleResolution": "bundler",
+    "allowJs": true,
     "allowImportingTsExtensions": true,
     "verbatimModuleSyntax": true,
     "noEmit": true,
@@ -27,6 +28,9 @@
       ],
       "@ath/contracts/*": [
         "./packages/contracts/src/*"
+      ],
+      "@ath/inspector/*": [
+        "./packages/inspector/src/*"
       ],
       "@ath/kit/*": [
         "./packages/kit/src/*"

@@ -154,6 +154,7 @@ const hexVal = (c: number) => (c <= 0x39 ? c - 0x30 : c <= 0x46 ? c - 0x41 + 10 
 
 export function decodeBase64(b: Uint8Array): Uint8Array {
   const s = latin1.decode(b).replace(/[^A-Za-z0-9+/=]/g, "");
+  if (typeof Buffer === "undefined") return Uint8Array.from(atob(s), (c) => c.charCodeAt(0));
   return Uint8Array.from(Buffer.from(s, "base64"));
 }
 

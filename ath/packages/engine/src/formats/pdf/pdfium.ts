@@ -3,14 +3,14 @@
 
 import { AthError } from "@ath/kit/errors.ts";
 import { init, type WrappedPdfiumModule } from "@embedpdf/pdfium";
-import wasmPath from "@embedpdf/pdfium/pdfium.wasm" with { type: "file" };
+import { pdfiumBytes } from "./pdfium-bytes.ts";
 
 let mod: Promise<WrappedPdfiumModule> | null = null;
 
 export async function pdfium(): Promise<WrappedPdfiumModule> {
   if (!mod) {
     mod = (async () => {
-      const wasmBinary = await Bun.file(wasmPath).arrayBuffer();
+      const wasmBinary = await pdfiumBytes();
       const m = await init({ wasmBinary });
       m.FPDF_InitLibrary();
       return m;

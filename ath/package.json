@@ -19,6 +19,7 @@
     "@ath/custody": "workspace:*",
     "@ath/daemon": "workspace:*",
     "@ath/engine": "workspace:*",
+    "@ath/inspector": "workspace:*",
     "@ath/kit": "workspace:*",
     "@ath/scanner": "workspace:*",
     "@ath/verbs": "workspace:*",

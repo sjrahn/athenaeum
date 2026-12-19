@@ -1,0 +1,89 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="athenaeum" content="live-v1">
+<meta http-equiv="Content-Security-Policy" content="default-src 'none'; connect-src 'self'; script-src 'sha256-@@HASH@@' 'wasm-unsafe-eval'; worker-src 'none'; style-src 'unsafe-inline'; img-src 'self' data: blob:; media-src 'self' data: blob:; font-src data:; base-uri 'none'; form-action 'none'; object-src 'none'; frame-src 'none'">
+<meta name="viewport" content="width=device-width,initial-scale=1,viewport-fit=cover">
+<meta name="referrer" content="no-referrer">
+<meta name="robots" content="noindex,nofollow,noarchive">
+<title>Athenaeum · Artifact inspector</title>
+<link rel="icon" href="data:image/svg+xml,%3Csvg%20xmlns='http://www.w3.org/2000/svg'%20viewBox='0%200%2032%2032'%3E%3Crect%20width='32'%20height='32'%20rx='7'%20fill='%23ce552e'/%3E%3Cpath%20d='M6%207h4v18H6zm6%200h4v18h-4zm6%201%204-1%204%2017-4%201z'%20fill='%23fff'/%3E%3C/svg%3E">
+<style>/*@@STYLE@@*/</style>
+</head>
+<body>
+<div id="app" class="boot">
+<aside id="library" aria-label="Artifact browser">
+ <div class="brand">
+  <svg width="31" height="31" viewBox="0 0 34 34" aria-hidden="true"><g fill="currentColor"><path d="M2 5h5.7v24H2zM10 5h5.7v24H10zM18 6.3l5.5-1.6L30.6 28l-5.5 1.6z"/></g><path fill="none" stroke="#fbfaf8" stroke-width="1.4" d="M1 10h8m0 13h8m2.2-10 7.9-2.2"/></svg>
+  <span>Athenaeum</span><button type="button" data-do="help" class="icon" title="About and keyboard shortcuts (?)" aria-label="Help" data-icon="help"></button>
+ </div>
+ <div class="libcontrols">
+  <label class="search" data-icon="search" for="find"><input type="search" id="find" autocomplete="off" autocapitalize="off" spellcheck="false" placeholder="Search artifacts" aria-label="Search artifacts, hashes or addresses"><kbd>⌘ K</kbd><button type="button" data-do="clear-search" aria-label="Clear" class="icon" data-icon="x" hidden></button></label>
+  <div class="row libtitle">
+   <button type="button" data-do="filter" id="filterTitle" aria-haspopup="true" class="flat"></button>
+   <span class="spacer"></span>
+   <button type="button" data-do="sort" id="sorter" title="Sort" aria-label="Sort artifacts" class="icon" data-icon="sort"></button>
+   <button type="button" data-do="filters" id="filters" title="Filters" aria-label="More filters" class="icon" data-icon="filter"></button>
+  </div>
+  <div id="scopePills" hidden></div>
+ </div>
+ <div id="results" role="listbox" tabindex="0" aria-label="Artifacts" aria-busy="true"><div class="status">Reading the catalogue…</div></div>
+ <div class="libfoot"><button type="button" id="connect" data-do="connect" title="Connect originals or refresh records"></button><button type="button" class="icon" data-do="connect" aria-label="Connect a folder" title="Connect a folder" data-icon="plus"></button></div>
+</aside>
+<div id="work">
+ <header id="toolbar">
+  <div class="tools first">
+   <button type="button" data-do="left" class="icon" title="Show or hide library" aria-label="Library" data-icon="left" data-w="19"></button>
+   <i class="divider"></i>
+   <button type="button" data-do="back" class="icon" title="Previous selection" aria-label="Back" data-icon="back" disabled></button>
+   <button type="button" data-do="forward" class="icon" title="Next selection" aria-label="Forward" data-icon="next" disabled></button>
+  </div>
+  <nav class="switch" id="views" aria-label="View">
+   <button type="button" data-do="tab" data-view="artifact" data-icon="preview" data-w="16" class="active">Artifact</button>
+   <button type="button" data-do="tab" data-view="record" data-icon="record" data-w="16">Record</button>
+   <button type="button" data-do="tab" data-view="yaml" data-icon="code" data-w="16">YAML</button>
+  </nav>
+  <div class="tools last">
+   <button type="button" data-do="pin" class="icon" id="pin" title="Bookmark artifact" aria-label="Bookmark artifact" data-icon="bookmark" data-w="18"></button>
+   <button type="button" data-do="more" class="icon" id="more" title="Artifact actions" aria-label="Artifact actions" data-icon="more"></button>
+   <i class="divider"></i>
+   <button type="button" data-do="right" class="icon" id="rightBtn" title="Show or hide inspector" aria-label="Inspector" data-icon="right" data-w="19"></button>
+  </div>
+ </header>
+ <div id="split">
+  <main id="main" aria-label="Artifact viewer">
+   <div id="mast"></div>
+   <div id="progress" hidden></div>
+   <!-- biome-ignore lint/a11y/noNoninteractiveTabindex: Keyboard users can focus the viewer to scroll or use its navigation keys. -->
+   <section id="primary" tabindex="0" aria-label="Selected artifact"></section>
+   <div id="notice" role="alert" hidden></div>
+   <div id="footer"></div>
+  </main>
+  <aside id="inspector" aria-label="Inspector">
+   <nav class="paneTabs" aria-label="Inspector view">
+    <button type="button" data-do="pane" data-pane="segments" class="active" data-icon="segments" data-w="16">Segments</button>
+    <button type="button" data-do="pane" data-pane="metadata" data-icon="metadata" data-w="16">Metadata</button>
+    <button type="button" class="icon narrow" data-do="right" data-icon="x" aria-label="Close inspector"></button>
+   </nav>
+   <div id="details"></div>
+   <div id="address"></div>
+  </aside>
+ </div>
+</div>
+<button type="button" id="shade" aria-label="Dismiss panel" data-do="dismiss"></button>
+</div>
+<div id="boot" role="status"><span class="loader"></span>Opening Athenaeum…</div>
+<dialog id="dialog" aria-label="Options"></dialog>
+<div id="menu" role="menu" hidden></div>
+<div id="toast" role="status" aria-live="polite"></div>
+<div id="drop" hidden>Open a record, an original or a managed store</div>
+<input hidden id="pick-original" type="file">
+<input hidden id="pick-record" type="file" multiple accept=".yaml,.yml">
+<input hidden id="pick-folder" type="file" webkitdirectory multiple>
+<noscript>Open this file in a browser with JavaScript enabled.</noscript>
+<div id="payload" hidden>
+@@ASSETS@@
+</div>
+<script>/*@@PROGRAM@@*/</script>
+</body></html>
