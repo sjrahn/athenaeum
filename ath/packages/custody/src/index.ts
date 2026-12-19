@@ -31,7 +31,16 @@ export {
   status,
   verifyCopy,
 } from "./reconcile.ts";
-export { type Readable, type ResolveDeps, type Resolved, resolveHash, type Trace, traceLines } from "./resolve.ts";
+export {
+  type Opened,
+  type Readable,
+  type ResolveDeps,
+  type Resolved,
+  resolveHash,
+  resolveSource,
+  type Trace,
+  traceLines,
+} from "./resolve.ts";
 export {
   type Access,
   emitAccess,

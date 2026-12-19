@@ -4,17 +4,18 @@
 // took (§18.8.2); `--out` writes the bytes at the address — a page or a box of a PDF as a PNG a reader can look at.
 import { resolve as resolvePath } from "node:path";
 import { defineContract, z } from "@ath/contracts";
-import { traceLines } from "@ath/custody";
+import { type Opened, traceLines } from "@ath/custody";
 import { formatAddress, parseAddress, type Region } from "@ath/engine/address/address.ts";
 import { regionProblem } from "@ath/engine/address/anchor.ts";
-import { formatOf, intrinsicsOf, Parses, surfaceAt } from "@ath/engine/formats/index.ts";
+import { formatOf, intrinsicsOf, intrinsicsOfSource, Parses, surfaceAt } from "@ath/engine/formats/index.ts";
 import { renderPage } from "@ath/engine/formats/pdf/render.ts";
 import { sniffMime } from "@ath/engine/formats/sniff.ts";
 import { containersIndex, holdings, recordView, resolvePrefix } from "@ath/engine/instance/instance.ts";
 import { fieldsOf, readingAt, scopeAt } from "@ath/engine/record/tree.ts";
 import { defineCommand } from "@ath/kit/define.ts";
 import { AthError } from "@ath/kit/errors.ts";
-import { writeAtomic } from "@ath/kit/fs.ts";
+import { oneBuffer, writeAtomic } from "@ath/kit/fs.ts";
+import { readAll, writeRange } from "@ath/kit/source.ts";
 import { resolver } from "./artifacts.ts";
 import { custodyIndex, instanceOf } from "./context.ts";
 import { renderInfo, renderMedia } from "./media-render.ts";
@@ -57,20 +58,37 @@ export const resolveCommand = defineCommand({
     const inst = instanceOf(ctx);
     const m = /^(?:ath:\/\/)?(?:b3:)?([0-9a-f]{8,64})(?:\?(.+))?$/.exec(a.anchor.trim());
     if (!m) throw new AthError("USAGE", `'${a.anchor}' is not an anchor: ath://<hash>?<at>`);
-    const known = new Set([...holdings(inst).keys(), ...containersIndex(inst).keys()]);
-    let hash = resolvePrefix(m[1]!, known);
+    const requested = m[1]!;
+    const catalog = () => containersIndex(inst);
+    let hash =
+      requested.length === 64 && recordView(inst, requested)
+        ? requested
+        : resolvePrefix(requested, new Set([...holdings(inst).keys(), ...catalog().keys()]));
     let address = parseAddress(m[2] ?? "whole");
     const index = custodyIndex(ctx);
+    let opened: Opened | undefined;
     try {
-      const { resolve } = resolver(ctx, inst, index);
-      let got = await resolve(hash);
-      // an asset never said anything about has no record: its intrinsics are the format's, sniffed by the name its
-      // container gives it (§10.1.3)
-      const containers = containersIndex(inst);
-      const intrinsicsFor = async (h: string, b: Uint8Array) =>
-        recordView(inst, h)?.record.intrinsics ??
-        (await intrinsicsOf(b, sniffMime(b, containers.get(h)?.[0]?.path.split("/").pop()))).value;
-      let intr = await intrinsicsFor(hash, got.bytes);
+      const { open } = resolver(ctx, inst, index);
+      const acquire = async (h: string) => {
+        if (opened?.trace.hash !== h) {
+          opened?.source.close();
+          opened = await open(h);
+        }
+        return opened;
+      };
+      const intrinsicsFor = async (h: string) => {
+        const stored = recordView(inst, h)?.record.intrinsics;
+        if (stored) return stored;
+        const { source } = await acquire(h);
+        const name = catalog().get(h)?.[0]?.path.split("/").pop();
+        const mime = sniffMime(source.read(0, Math.min(source.size, 65536)), name);
+        if (source.size > Math.min(oneBuffer.most, 8 * 1024 * 1024)) {
+          const result = await intrinsicsOfSource(source, mime);
+          if (result) return result.value;
+        }
+        return (await intrinsicsOf(readAll(source), mime)).value;
+      };
+      let intr = await intrinsicsFor(hash);
       // a route to an asset canonicalises to the asset's own id; the rest of the address applies in it
       const paths = new Set(address.regions.map((r) => r.path));
       if (paths.size === 1 && [...paths][0] !== undefined) {
@@ -79,8 +97,7 @@ export const resolveCommand = defineCommand({
         if (!c) throw new AthError("NOT_FOUND", `${hash} has no constituent at path ${path}`);
         if (c.kind === "asset") {
           hash = c.blake3;
-          got = await resolve(hash);
-          intr = await intrinsicsFor(hash, got.bytes);
+          intr = await intrinsicsFor(hash);
           address = {
             regions: address.regions.map(({ path: _p, ...rest }) => (Object.keys(rest).length ? rest : { whole: true as const })),
             ...(address.aspect ? { aspect: address.aspect } : {}),
@@ -91,6 +108,7 @@ export const resolveCommand = defineCommand({
         const p = regionProblem(intr, r);
         if (p) throw new AthError("NOT_FOUND", `${hash}: ${p}`);
       }
+      const got = await acquire(hash);
       const at = formatAddress({ regions: address.regions });
       const mime = typeof intr.mime === "string" ? intr.mime : null;
       const format = mime ? formatOf(mime) : null;
@@ -98,13 +116,32 @@ export const resolveCommand = defineCommand({
       const scope = rec ? scopeAt(rec, at) : null;
       const reading = rec ? readingAt(rec, at) : null;
       let surface: string | null = null;
-      if (format?.class === "structured" && format.ops[0]) surface = await surfaceAt(new Parses(got.bytes), format.ops[0], address.regions);
+      const ceiling = Math.min(oneBuffer.most, 8 * 1024 * 1024);
+      if (format?.class === "structured" && format.ops[0]) {
+        // An explicit file export must not also buffer a large artifact as a CLI string.
+        if (
+          format.name === "text" &&
+          typeof intr.encoding === "string" &&
+          address.regions.every((r) => r.path === undefined && r.bytes) &&
+          address.regions.reduce((total, r) => total + r.bytes![1] - r.bytes![0], 0) <= ceiling
+        ) {
+          const encoding = intr.encoding as ConstructorParameters<typeof TextDecoder>[0];
+          surface = address.regions
+            .map((r) => {
+              const [start, end] = r.bytes!;
+              return new TextDecoder(encoding).decode(got.source.read(start, end - start));
+            })
+            .join("\n");
+        } else if (!a.out || got.source.size <= ceiling) {
+          surface = await surfaceAt(new Parses(readAll(got.source)), format.ops[0], address.regions);
+        }
+      }
       const data: z.input<typeof contract.data> = {
-        anchor: `ath://${hash}${at === "whole" ? "" : `?${at}`}${address.aspect ? `&${address.aspect}` : ""}`,
+        anchor: `ath://${hash}${at === "whole" && !address.aspect ? "" : `?${at}`}${address.aspect ? `&${address.aspect}` : ""}`,
         artifact: hash,
         mime,
         class: format?.class ?? null,
-        bytes: got.bytes.length,
+        bytes: got.source.size,
         reading: reading as Record<string, unknown> | null,
         scope: scope ? { form: scope.form, fields: fieldsOf(scope) } : null,
         surface,
@@ -116,16 +153,19 @@ export const resolveCommand = defineCommand({
         const r = parseAddress(at).regions[0]!;
         if (r.t) {
           if (format?.name !== "media") throw new AthError("USAGE", "no media renderer for this format");
-          const clip = await renderMedia(got.bytes, intr, r);
+          const clip = await renderMedia(got.source, intr, r);
           writeAtomic(out, clip.bytes, 0o600);
           data.render = clip.info;
-        } else {
-          writeAtomic(out, await bytesAt(got.bytes, mime, r), 0o600);
+        } else if (r.whole) writeRange(out, got.source);
+        else if (r.path === undefined && r.bytes) writeRange(out, got.source, r.bytes[0], r.bytes[1]);
+        else {
+          writeAtomic(out, await bytesAt(readAll(got.source), mime, r), 0o600);
         }
         data.out = out;
       }
       return { data };
     } finally {
+      opened?.source.close();
       index.close();
     }
   },
@@ -144,8 +184,6 @@ export const resolveCommand = defineCommand({
 
 /** Never substitute the entire artifact for an unsupported selection. */
 async function bytesAt(bytes: Uint8Array, mime: string | null, r: Region): Promise<Uint8Array> {
-  if (r.whole) return bytes;
-  if (r.path === undefined && r.bytes) return bytes.subarray(r.bytes[0], r.bytes[1]);
   if (mime === "application/pdf" && r.page !== undefined && r.col === undefined) return renderPage(bytes, r.page, 2, r.bbox);
   throw new AthError("USAGE", "no byte rendering for this region; use a supported interval, span or page");
 }

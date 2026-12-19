@@ -6,9 +6,10 @@
 import { existsSync, readFileSync } from "node:fs";
 import { defineContract, z } from "@ath/contracts";
 import { type Finding, recordChecks } from "@ath/engine/checks/record.ts";
+import { formatOf, intrinsicsOp } from "@ath/engine/formats/index.ts";
 import { authorshipProblem, isEntityName, ownEntity, serializeEntity } from "@ath/engine/graph/entity.ts";
 import { standing } from "@ath/engine/graph/status.ts";
-import { entityNames, entityPath, holdings, ownRecords, resolvePrefix } from "@ath/engine/instance/instance.ts";
+import { entityNames, entityPath, holdings, ownRecords, recordView, resolvePrefix } from "@ath/engine/instance/instance.ts";
 import { checkContract } from "@ath/engine/testimony/testimony.ts";
 import { vocabularyCheck } from "@ath/engine/vocab/check.ts";
 import { defineCommand } from "@ath/kit/define.ts";
@@ -136,22 +137,26 @@ export const checkCommand = defineCommand({
           ? entityNames(inst)
           : [...g.entities.keys()].filter((e) => ownEntity(inst, e));
       for (const h of records) {
-        const view = await g.viewer.view(h);
-        if (!view.record) continue;
-        for (const f of recordChecks(view.record, {
+        // Classification can require opening the original. Only a stored shape asks for a match.
+        const record = recordView(inst, h)?.record;
+        if (!record) continue;
+        const view = record.shape !== undefined || !record.intrinsics ? await g.viewer.view(h) : undefined;
+        const intrinsics = record.intrinsics ?? view!.intrinsics;
+        const format = formatOf(String(intrinsics.mime));
+        for (const f of recordChecks(record, {
           vocab: v,
-          format: view.format,
-          intrinsics: view.intrinsics,
-          matched: view.shape.matched,
+          format,
+          intrinsics,
+          matched: view?.shape.matched ?? [],
         }))
           add(h, f);
-        for (const [i, o] of (view.record.origins ?? []).entries()) {
+        for (const [i, o] of (record.origins ?? []).entries()) {
           const c = checkContract(o, false);
           if (!c.ok)
             add(h, { check: "per testimony", level: "soft", message: `origins[${i}] would not be admitted now: ${c.problems.join("; ")}` });
         }
-        if (view.record.intrinsics && !String(view.record.intrinsics.op).startsWith(`${view.format.name}.`))
-          add(h, { check: "per file", level: "soft", message: `intrinsics by ${view.record.intrinsics.op}: stale, sweep it` });
+        if (record.intrinsics && record.intrinsics.op !== intrinsicsOp(format))
+          add(h, { check: "per file", level: "soft", message: `intrinsics by ${record.intrinsics.op}: stale, sweep it` });
       }
       for (const f of vocabularyCheck(g.viewer.vocab, inst.config.name, entityNames(inst)))
         add(`${f.vocab}/${f.term}`, { check: "sorts", level: "block", message: f.problem });

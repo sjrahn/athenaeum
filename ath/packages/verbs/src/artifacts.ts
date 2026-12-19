@@ -5,12 +5,25 @@
 // (`host.yaml`, §5.6) for the hints that consult the host.
 import { existsSync, readFileSync } from "node:fs";
 import { join } from "node:path";
-import { type CustodyIndex, type Readable, type ResolveDeps, type Resolved, resolveHash, type Site, type Tree } from "@ath/custody";
+import {
+  type CustodyIndex,
+  type Opened,
+  type Readable,
+  type ResolveDeps,
+  type Resolved,
+  resolveHash,
+  resolveSource,
+  type Site,
+  type Tree,
+} from "@ath/custody";
 import { formatOf } from "@ath/engine/formats/index.ts";
+import { mboxMemberTo } from "@ath/engine/formats/mail/window.ts";
 import { bindRecogniser } from "@ath/engine/formats/media/hints.ts";
 import { sniffMime } from "@ath/engine/formats/sniff.ts";
+import { zipMemberTo } from "@ath/engine/formats/zip/roster.ts";
 import { containersIndex, type Instance, recordView } from "@ath/engine/instance/instance.ts";
 import { AthError } from "@ath/kit/errors.ts";
+import { readAll } from "@ath/kit/source.ts";
 import type { KitCtx } from "@ath/kit/types.ts";
 import { openSites } from "./sites.ts";
 
@@ -27,6 +40,9 @@ function readable(site: Site, index: CustodyIndex): Readable | null {
       id,
       name,
       tags,
+      paths(t, h) {
+        return t === "artifacts" ? index.observed({ store: id, hash: h }).map((o) => join(root, o.path)) : [];
+      },
       async get(t, h) {
         if (t !== "artifacts") return null;
         for (const o of index.observed({ store: id, hash: h })) {
@@ -37,7 +53,27 @@ function readable(site: Site, index: CustodyIndex): Readable | null {
       },
     };
   }
-  return { id, name, tags, get: (t, h) => (tags.includes("local") || held(h) ? d.get(t, h) : Promise.resolve(null)) };
+  return {
+    id,
+    name,
+    tags,
+    ...(d.pathOf
+      ? {
+          paths(t: Tree, h: string) {
+            if (!tags.includes("local") && !held(h)) return [];
+            const p = d.pathOf!(t, h);
+            return p ? [p] : [];
+          },
+        }
+      : {}),
+    ...(d.stream
+      ? {
+          stream: (t: Tree, h: string, sink: Parameters<NonNullable<typeof d.stream>>[2], signal?: AbortSignal) =>
+            tags.includes("local") || held(h) ? d.stream!(t, h, sink, signal) : Promise.resolve(false),
+        }
+      : {}),
+    get: (t, h) => (tags.includes("local") || held(h) ? d.get(t, h) : Promise.resolve(null)),
+  };
 }
 
 export function resolver(
@@ -46,11 +82,13 @@ export function resolver(
   index: CustodyIndex,
 ): {
   deps: ResolveDeps;
+  open: (hash: string, tree?: Tree, signal?: AbortSignal) => Promise<Opened>;
   resolve: (hash: string, tree?: Tree, avoid?: string) => Promise<Resolved>;
   locate: (hash: string, tree: Tree, avoid?: string) => string | null;
   sites: Site[];
 } {
-  const containers = containersIndex(inst);
+  let catalog: ReturnType<typeof containersIndex> | undefined;
+  const containers = () => (catalog ??= containersIndex(inst));
   const { sites } = openSites(ctx, inst, index);
   const rank = (s: Site) => (s.decl.role === "observed" ? 1 : 0);
   const order = (xs: Site[]) => xs.sort((a, b) => rank(a) - rank(b) || a.decl.cost - b.decl.cost || (a.decl.name < b.decl.name ? -1 : 1));
@@ -76,11 +114,25 @@ export function resolver(
   const deps: ResolveDeps = {
     stores: before,
     later,
-    containersOf: (h) => containers.get(h) ?? [],
+    containersOf: (h) => containers().get(h) ?? [],
+    async extractTo(source, hash, path, sink) {
+      const mime = recordView(inst, hash)?.record.intrinsics?.mime;
+      const format = formatOf(
+        typeof mime === "string"
+          ? mime
+          : sniffMime(source.read(0, Math.min(source.size, 65536)), containers().get(hash)?.[0]?.path.split("/").pop()),
+      );
+      if (format.name === "mbox") return mboxMemberTo(source, path, sink);
+      if (["zip", "epub", "ooxml"].includes(format.name)) return zipMemberTo(source, path, sink);
+      const b = await deps.extract(readAll(source), hash, path);
+      if (!b) return false;
+      sink(b);
+      return true;
+    },
     async extract(bytes, hash, path) {
       // a container that is itself an asset of another, with no record of its own, is the format its name sniffs as
       const recorded = recordView(inst, hash)?.record.intrinsics?.mime;
-      const mime = typeof recorded === "string" ? recorded : sniffMime(bytes, containers.get(hash)?.[0]?.path.split("/").pop());
+      const mime = typeof recorded === "string" ? recorded : sniffMime(bytes, containers().get(hash)?.[0]?.path.split("/").pop());
       const c = ((await formatOf(mime).intrinsics(bytes, mime)).constituents ?? []).find((x) => x.path === path);
       return c ? c.read() : null;
     },
@@ -90,6 +142,7 @@ export function resolver(
     deps,
     sites,
     locate,
+    open: (h, tree = "artifacts", signal) => resolveSource(h, deps, tree, signal),
     resolve: (h, tree = "artifacts", avoid) =>
       resolveHash(
         h,

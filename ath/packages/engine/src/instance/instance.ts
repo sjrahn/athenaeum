@@ -130,6 +130,7 @@ export function writeRecord(i: Instance, hash: string, r: RecordDoc): string {
   const reopened = loadRecord(text, relative(i.root, p));
   if (!isDeepStrictEqual(r, reopened)) throw new AthError("CONFLICT", "record would lose data on reload");
   writeAtomic(p, text);
+  containerMaps.delete(i);
   return relative(i.root, p);
 }
 
@@ -165,9 +166,13 @@ export interface ContainerRef {
 
 type Listed = { path: string; blake3: string; kind: "asset" | "part"; constituents?: Listed[] };
 
+// A fresh instance is opened per invocation. Share one derived map between its readers.
+const containerMaps = new WeakMap<Instance, Map<string, ContainerRef[]>>();
 /** Which held containers list each constituent (§7.2.3, §12): derived from the constituents in their intrinsics, and
  * from the constituents listed under each asset that is itself a container, to any depth. */
 export function containersIndex(i: Instance): Map<string, ContainerRef[]> {
+  const cached = containerMaps.get(i);
+  if (cached) return cached;
   const out = new Map<string, ContainerRef[]>();
   const walk = (container: string, cs: Listed[]) => {
     for (const c of cs) {
@@ -182,6 +187,7 @@ export function containersIndex(i: Instance): Map<string, ContainerRef[]> {
     const cs = recordView(i, h)?.record.intrinsics?.constituents;
     if (Array.isArray(cs)) walk(h, cs as Listed[]);
   }
+  containerMaps.set(i, out);
   return out;
 }
 

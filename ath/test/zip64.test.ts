@@ -8,8 +8,8 @@ import { join } from "node:path";
 import { deflateRawSync } from "node:zlib";
 import { intrinsicsOf, intrinsicsOfFile } from "@ath/engine/formats/index.ts";
 import { sniffMime } from "@ath/engine/formats/sniff.ts";
-import { zipEntries, zipEntriesOf } from "@ath/engine/formats/zip/roster.ts";
-import { fileSource, oneBuffer } from "@ath/kit/fs.ts";
+import { zipEntries, zipEntriesOf, zipMemberTo } from "@ath/engine/formats/zip/roster.ts";
+import { bytesSource, fileSource, oneBuffer } from "@ath/kit/fs.ts";
 import { blake3Hex } from "@ath/kit/hash.ts";
 import { scratch } from "./harness.ts";
 
@@ -90,6 +90,14 @@ describe("ZIP64", () => {
     try {
       const past = await zipEntriesOf(fileSource(f, zip.length));
       expect(past.map((e) => ({ path: e.path, blake3: e.blake3, size: e.size }))).toEqual(want);
+      for (const m of members) {
+        const chunks: Buffer[] = [];
+        expect(await zipMemberTo(fileSource(f, zip.length), m.path, (b) => chunks.push(Buffer.from(b)))).toBe(true);
+        expect(Buffer.concat(chunks).equals(m.data)).toBe(true);
+      }
+      const dup = archive([members[0]!, members[0]!]);
+      await expect(zipMemberTo(bytesSource(dup), members[0]!.path, () => {})).rejects.toThrow("ambiguous");
+      expect(await zipMemberTo(bytesSource(dup), "unknown", () => {})).toBe(false);
       expect(() => past[4]!.read()).toThrow("never read whole");
     } finally {
       oneBuffer.most = most;

@@ -21,6 +21,7 @@ import { dirname, join } from "node:path";
 import { AthError } from "@ath/kit/errors.ts";
 import { fsyncDir, writeTemp } from "@ath/kit/fs.ts";
 import { blake3File, blake3Hex, blake3Stream } from "@ath/kit/hash.ts";
+import type { Sink } from "@ath/kit/source.ts";
 import type { Tree } from "./local.ts";
 import type { Access, StoreDecl } from "./stores.ts";
 
@@ -55,6 +56,7 @@ export interface Driver {
   inventory(): Promise<Present[]>;
   has(tree: Tree, hash: string): Promise<boolean>;
   get(tree: Tree, hash: string): Promise<Uint8Array | null>;
+  stream?(tree: Tree, hash: string, sink: Sink, signal?: AbortSignal): Promise<boolean>;
   /** Hash a copy where it lies, as it is read — an artifact may be larger than one buffer holds: its size and whether
    * it is still its hash, or null when the store holds no copy. A driver without it is verified through `get`. */
   verify?(tree: Tree, hash: string): Promise<{ ok: boolean; size: number } | null>;
@@ -326,25 +328,49 @@ export function rcloneDriver(decl: StoreDecl, remote: string, bin = "rclone", bw
     return { ok: code === 0, code, out, err: err.trim() };
   };
   const at = (t: Tree, h: string) => `${remote.replace(/\/$/, "")}/${t}/${h.slice(0, 2)}/${h}`;
-  /** `rclone cat` hashed as it streams, never held whole: the BLAKE3 and the size, or null when rclone fails. */
-  const catHash = async (target: string): Promise<{ blake3: string; bytes: number } | null> => {
+  const cat = async (target: string, sink: Sink, signal?: AbortSignal): Promise<boolean> => {
+    signal?.throwIfAborted();
     const exe = Bun.which(bin, { PATH: process.env.PATH ?? "" });
     if (!exe) throw new AthError("EXTERNAL", `${bin} is not on PATH; ${decl.name} is reached through it`);
     const limit = bwlimit ? [`--bwlimit=${Math.max(1, Math.floor(bwlimit / 1024))}K`] : [];
     const p = Bun.spawn([exe, "cat", ...limit, target], { stdin: "ignore", stdout: "pipe", stderr: "pipe", env: process.env });
-    const h = await blake3Stream();
-    let n = 0;
-    const drain = (async () => {
-      for await (const chunk of p.stdout) {
-        h.update(chunk);
-        n += chunk.byteLength;
+    const stop = () => {
+      if (p.exitCode === null) p.kill();
+    };
+    signal?.addEventListener("abort", stop, { once: true });
+    const err = (async () => {
+      for await (const _chunk of p.stderr) {
+        /* drain without retaining remote output */
       }
     })();
-    const [, , code] = await Promise.all([drain, new Response(p.stderr).text(), p.exited]);
-    return code === 0 ? { blake3: h.digest(), bytes: n } : null;
+    try {
+      for await (const chunk of p.stdout) {
+        signal?.throwIfAborted();
+        sink(chunk);
+      }
+      const code = await p.exited;
+      signal?.throwIfAborted();
+      return code === 0;
+    } catch (e) {
+      stop();
+      throw e;
+    } finally {
+      signal?.removeEventListener("abort", stop);
+      await Promise.allSettled([p.exited, err]);
+    }
+  };
+  const catHash = async (target: string) => {
+    const h = await blake3Stream();
+    let n = 0;
+    const ok = await cat(target, (b) => {
+      h.update(b);
+      n += b.byteLength;
+    });
+    return ok ? { blake3: h.digest(), bytes: n } : null;
   };
   return {
     decl,
+    stream: (t, h, sink, signal) => cat(at(t, h), sink, signal),
     capabilities: ["inventory", "get", "put", "remove", "stat"],
     available: async () => (await run(["cat", `${remote.replace(/\/$/, "")}/store.yaml`]).catch(() => null))?.ok === true,
     async inventory() {

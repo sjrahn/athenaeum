@@ -47,7 +47,11 @@ export function viewer(inst: Instance, resolve: (h: string) => Promise<Resolved>
         (r) => r.bytes,
         () => null,
       );
+      bytesMemo.clear(); // at most the current artifact, never the entire traversal
       bytesMemo.set(h, p);
+      void p.then((bytes) => {
+        if (bytes && bytes.length > 8 * 1024 * 1024 && bytesMemo.get(h) === p) bytesMemo.delete(h);
+      });
     }
     return p;
   };
@@ -63,6 +67,7 @@ export function viewer(inst: Instance, resolve: (h: string) => Promise<Resolved>
         if (!b) return { mime: "application/octet-stream" };
         return (await intrinsicsOf(b, sniffMime(b, containers.get(h)?.[0]?.path.split("/").pop()))).value;
       })();
+      intrinsicsMemo.clear();
       intrinsicsMemo.set(h, p);
     }
     return p;
@@ -103,7 +108,12 @@ export function viewer(inst: Instance, resolve: (h: string) => Promise<Resolved>
       const record = rv?.record ?? null;
       let tree: View["tree"] = { kind: "none", scopes: [] };
       let chrome: ChromeRun[] = [];
-      const b = await bytes(hash);
+      const rules = [
+        ...(shape.shape ? refinesChain(v, "shapes", shape.shape).flatMap((s) => all(v.shapes.get(s), "chrome") as J[]) : []),
+        ...(record?.chrome ?? []),
+      ];
+      const needsTree = shape.shape && (format.class === "structured" || (format.class === "rendered" && !record?.scopes));
+      const b = rules.length || needsTree ? await bytes(hash) : null;
       const parse = b ? selectParse(b, mime, (intrinsics.constituents as { path: string }[] | undefined) ?? []) : null;
       if (format.class === "structured" && shape.shape && b)
         tree = { kind: "derived", scopes: deriveTree(v, shape.shape, mime, b, parse, intrinsics) };
@@ -112,10 +122,6 @@ export function viewer(inst: Instance, resolve: (h: string) => Promise<Resolved>
         const proposed = deriveTree(v, shape.shape, mime, b, parse, intrinsics);
         if (proposed.length) tree = { kind: "proposed", scopes: proposed };
       }
-      const rules = [
-        ...(shape.shape ? refinesChain(v, "shapes", shape.shape).flatMap((s) => all(v.shapes.get(s), "chrome") as J[]) : []),
-        ...(record?.chrome ?? []),
-      ];
       if (rules.length && b)
         chrome = chromeOf(rules, parse, mime === "application/pdf" && rules.some((r) => r.repeats) ? await allPages(b) : null);
       return { hash, record, holder: rv?.holder ?? null, intrinsics, mime, format, shape, tree, chrome };

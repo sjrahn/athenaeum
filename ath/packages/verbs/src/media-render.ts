@@ -8,7 +8,9 @@ import { z } from "@ath/contracts";
 import type { Region } from "@ath/engine/address/address.ts";
 import { regionProblem } from "@ath/engine/address/anchor.ts";
 import { AthError } from "@ath/kit/errors.ts";
+import type { ByteSource } from "@ath/kit/fs.ts";
 import { blake3Hex } from "@ath/kit/hash.ts";
+import { writeRange } from "@ath/kit/source.ts";
 
 type Intrinsics = Record<string, unknown>;
 type Track = { path: string; intrinsics?: { type?: string } };
@@ -80,13 +82,14 @@ function run(tool: string, args: string[]): string {
   return r.stdout;
 }
 
-export async function renderMedia(bytes: Uint8Array, intrinsics: Intrinsics, r: Region) {
+export async function renderMedia(bytes: Uint8Array | ByteSource, intrinsics: Intrinsics, r: Region) {
   const { args, tracks, start, end, video } = mediaPlan(intrinsics, r);
   const dir = mkdtempSync(join(tmpdir(), "ath-render-"));
   try {
     const source = join(dir, "source");
     const dest = join(dir, video ? "clip.mp4" : "clip.wav");
-    writeFileSync(source, bytes, { mode: 0o600 });
+    if (bytes instanceof Uint8Array) writeFileSync(source, bytes, { mode: 0o600 });
+    else writeRange(source, bytes);
     const renderer = run("ffmpeg", ["-version"]).split("\n")[0]!;
     run("ffmpeg", [
       "-nostdin",

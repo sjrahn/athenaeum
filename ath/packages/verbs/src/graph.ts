@@ -57,7 +57,11 @@ export async function openGraph(ctx: KitCtx, inst: Instance): Promise<Graph> {
               (r) => r.bytes,
               () => null,
             );
+      bytesMemo.clear();
       bytesMemo.set(k, p);
+      void p.then((bytes) => {
+        if (bytes && bytes.length > 8 * 1024 * 1024 && bytesMemo.get(k) === p) bytesMemo.delete(k);
+      });
     }
     return p;
   };

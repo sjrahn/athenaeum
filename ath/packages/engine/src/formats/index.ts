@@ -1,3 +1,4 @@
+import type { ByteSource } from "@ath/kit/fs.ts";
 // index.ts — the formats the tooling registers (spec §10.4.3), each with its class, its axes and which are physical,
 // its surface or hint ops, its container role and its intrinsics op; importing it registers them and the surface
 // and hint ops. `intrinsicsOf` is a record's `intrinsics` (§8.2.1): the op, mime, size, encoding for text, the
@@ -21,6 +22,7 @@ import { htmlIntrinsics } from "./html/intrinsics.ts";
 import "./html/text.ts";
 import { rasterIntrinsics } from "./image/image.ts";
 import { mboxIntrinsics, messageIntrinsics } from "./mail/intrinsics.ts";
+import { mboxOf } from "./mail/window.ts";
 import "./mail/text.ts";
 import { mediaFromSource, mediaIntrinsics } from "./media/media.ts";
 import { pdfIntrinsics } from "./pdf/intrinsics.ts";
@@ -209,7 +211,7 @@ const FORMATS: Format[] = [
     class: "structured",
     axes: ["bytes"],
     physical: [],
-    ops: [],
+    ops: ["text.text@1"],
     container: null,
     version: 1,
     intrinsics: text,
@@ -224,6 +226,7 @@ const FORMATS: Format[] = [
     container: "assets",
     version: 2,
     intrinsics: mboxIntrinsics,
+    fromSource: mboxOf,
   },
   {
     name: "zip",
@@ -258,10 +261,15 @@ export async function intrinsicsOf(bytes: Uint8Array, mime: string): Promise<Pro
  * offset where it has one, from mime and size alone where the format defines nothing more (§10.4.4); null where the
  * format's reader takes its bytes whole. */
 export async function intrinsicsOfFile(path: string, size: number, mime: string): Promise<Projection | null> {
+  return intrinsicsOfSource(fileSource(path, size), mime);
+}
+
+export async function intrinsicsOfSource(source: ByteSource, mime: string): Promise<Projection | null> {
+  const size = source.size;
   const format = formatOf(mime);
   if (format.name === "bytes") return { value: { op: intrinsicsOp(format), mime, bytes: size }, constituents: [], format };
   if (!format.fromSource) return null;
-  const result = await format.fromSource(fileSource(path, size), mime);
+  const result = await format.fromSource(source, mime);
   return result ? project(format, mime, size, result) : null;
 }
 

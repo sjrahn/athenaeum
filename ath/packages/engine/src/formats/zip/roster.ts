@@ -3,10 +3,13 @@
 // end-of-central-directory record and each entry's extended sizes and offset. It reads by offset from a source, so an
 // archive larger than one buffer holds is read from its file and never held whole; an entry is hashed as it is
 // decoded, and only an entry one buffer holds can be read whole.
+import { Readable, Writable } from "node:stream";
+import { pipeline } from "node:stream/promises";
 import { constants, createInflateRaw, createZstdDecompress, inflateRawSync } from "node:zlib";
 import { AthError } from "@ath/kit/errors.ts";
 import { type ByteSource, bytesSource, oneBuffer } from "@ath/kit/fs.ts";
 import { blake3Hex, blake3Stream } from "@ath/kit/hash.ts";
+import type { Sink } from "@ath/kit/source.ts";
 
 export interface MemberBytes {
   path: string;
@@ -91,23 +94,37 @@ function extended(extra: Uint8Array, e: Entry): void {
 
 function entriesOf(src: ByteSource): Entry[] {
   const dir = directory(src);
-  const b = src.read(dir.offset, dir.size);
+  if (dir.count > Math.floor(dir.size / 46)) throw new AthError("CONFLICT", "zip: entry count exceeds directory size");
+  let b = new Uint8Array(0) as Uint8Array;
+  let window = 0;
+  const fetch = (length: number) => {
+    if (window + p + length > dir.size) throw new AthError("CONFLICT", "zip: truncated directory entry");
+    if (p + length <= b.length) return;
+    window += p;
+    p = 0;
+    b = src.read(dir.offset + window, Math.min(dir.size - window, Math.max(65536, length)));
+    if (b.length < length) throw new AthError("CONFLICT", "zip: short central directory read");
+  };
   const out: Entry[] = [];
   let p = 0;
   const dec = new TextDecoder("utf-8");
   const latin = new TextDecoder("latin1");
   for (let i = 0; i < dir.count; i++) {
+    fetch(46);
     if (p + 46 > b.length || u32(b, p) !== 0x02014b50)
       throw new AthError("CONFLICT", `zip: bad central directory entry at ${dir.offset + p}`);
     const flags = u16(b, p + 8);
     const nameLen = u16(b, p + 28);
     const extraLen = u16(b, p + 30);
     const commentLen = u16(b, p + 32);
+    fetch(46 + nameLen + extraLen + commentLen);
     const nameBytes = b.subarray(p + 46, p + 46 + nameLen);
     const path = flags & 0x800 ? dec.decode(nameBytes) : latin.decode(nameBytes);
     const e: Entry = { path, method: u16(b, p + 10), compressed: u32(b, p + 20), size: u32(b, p + 24), localOffset: u32(b, p + 42), flags };
     if (e.size === MAX32 || e.compressed === MAX32 || e.localOffset === MAX32)
       extended(b.subarray(p + 46 + nameLen, p + 46 + nameLen + extraLen), e);
+    if (![e.localOffset, e.compressed, e.size].every(Number.isSafeInteger) || e.localOffset + 30 + e.compressed > dir.offset)
+      throw new AthError("CONFLICT", "zip: invalid entry size or offset");
     out.push(e);
     p += 46 + nameLen + extraLen + commentLen;
   }
@@ -121,7 +138,11 @@ export const readCentralDirectory = (b: Uint8Array): Entry[] => entriesOf(bytesS
 function dataStart(src: ByteSource, e: Entry): number {
   const h = src.read(e.localOffset, 30);
   if (h.length < 30 || u32(h, 0) !== 0x04034b50) throw new AthError("CONFLICT", `zip: bad local header for ${e.path}`);
-  return e.localOffset + 30 + u16(h, 26) + u16(h, 28);
+  if (e.flags & 1 || u16(h, 6) & 1) throw new AthError("CONFLICT", "zip: encrypted member unsupported");
+  if (u16(h, 8) !== e.method) throw new AthError("CONFLICT", "zip: local and central methods differ");
+  const start = e.localOffset + 30 + u16(h, 26) + u16(h, 28);
+  if (start + e.compressed > src.size) throw new AthError("CONFLICT", "zip: truncated member");
+  return start;
 }
 
 const unsupported = (e: Entry) => new AthError("CONFLICT", `zip: ${e.path} uses compression method ${e.method}, which is not supported`);
@@ -152,37 +173,55 @@ function memberData(src: ByteSource, e: Entry): Uint8Array {
   return data;
 }
 
-/** An entry's BLAKE3: a small entry decoded whole, a larger one — stored, deflated or zstd — streamed a chunk at a
- * time, at any size. */
-async function memberHash(src: ByteSource, e: Entry): Promise<string> {
-  if (e.size <= CHUNK) return blake3Hex(memberData(src, e));
+/** Stream just this entry. The sink may stop delivery on cancellation or a disk or size limit. */
+async function decodeTo(src: ByteSource, e: Entry, output: Sink) {
   if (e.method !== 0 && e.method !== 8 && e.method !== 93) throw unsupported(e);
-  const h = await blake3Stream();
   const start = dataStart(src, e);
-  let n = 0;
-  if (e.method === 0)
+  function* compressed() {
     for (let off = 0; off < e.compressed; off += CHUNK) {
-      const c = src.read(start + off, Math.min(CHUNK, e.compressed - off));
-      h.update(c);
-      n += c.length;
+      const want = Math.min(CHUNK, e.compressed - off);
+      const b = src.read(start + off, want);
+      if (b.length !== want) throw new AthError("CONFLICT", "zip: truncated input");
+      yield b;
     }
-  else {
-    const inflate = e.method === 8 ? createInflateRaw() : createZstdDecompress();
-    const ended = new Promise<void>((resolve, reject) => {
-      inflate.on("data", (c: Uint8Array) => {
-        h.update(c);
-        n += c.length;
-      });
-      inflate.on("end", resolve);
-      inflate.on("error", reject);
-    });
-    for (let off = 0; off < e.compressed; off += CHUNK) {
-      if (!inflate.write(src.read(start + off, Math.min(CHUNK, e.compressed - off)))) await new Promise((r) => inflate.once("drain", r));
-    }
-    inflate.end();
-    await ended;
   }
+  let n = 0;
+  const sink = (b: Uint8Array) => {
+    n += b.length;
+    if (n > e.size) throw new AthError("CONFLICT", "zip: decompressed past declared size");
+    output(b);
+  };
+  if (e.method === 0) for (const b of compressed()) sink(b);
+  else
+    await pipeline(
+      Readable.from(compressed(), { objectMode: false }),
+      e.method === 8 ? createInflateRaw() : createZstdDecompress(),
+      new Writable({
+        write(b, _encoding, done) {
+          try {
+            sink(b);
+            done();
+          } catch (e) {
+            done(e as Error);
+          }
+        },
+      }),
+    );
   if (n !== e.size) throw new AthError("CONFLICT", `zip: ${e.path} decompressed to ${n} bytes, expected ${e.size}`);
+}
+
+export async function zipMemberTo(src: ByteSource, path: string, output: Sink): Promise<boolean> {
+  const matches = entriesOf(src).filter((e) => e.path === path && !e.path.endsWith("/"));
+  if (matches.length > 1) throw new AthError("CONFLICT", "zip: ambiguous member path");
+  if (!matches[0]) return false;
+  await decodeTo(src, matches[0], output);
+  return true;
+}
+
+async function memberHash(src: ByteSource, e: Entry): Promise<string> {
+  if (Math.max(e.size, e.compressed) <= CHUNK) return blake3Hex(memberData(src, e));
+  const h = await blake3Stream();
+  await decodeTo(src, e, (c) => h.update(c));
   return h.digest();
 }
 
