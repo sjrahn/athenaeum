@@ -9,8 +9,9 @@ import type { Region } from "@ath/engine/address/address.ts";
 import { regionProblem } from "@ath/engine/address/anchor.ts";
 import { AthError } from "@ath/kit/errors.ts";
 import type { ByteSource } from "@ath/kit/fs.ts";
-import { blake3Hex } from "@ath/kit/hash.ts";
-import { writeRange } from "@ath/kit/source.ts";
+import { blake3File } from "@ath/kit/hash.ts";
+import { openVerifiedFile, writeRange } from "@ath/kit/source.ts";
+import { measureTimeline, timingSchema } from "./media-timing.ts";
 
 type Intrinsics = Record<string, unknown>;
 type Track = { path: string; intrinsics?: { type?: string } };
@@ -21,6 +22,7 @@ export const renderInfo = z.object({
   start: z.number(),
   end: z.number(),
   renderer: z.string(),
+  timing: timingSchema,
   blake3: z.string(),
   bytes: z.number(),
 });
@@ -49,40 +51,45 @@ export function mediaPlan(intrinsics: Intrinsics, r: Region) {
   if (!tracks.length) throw new AthError("USAGE", "no audio or video track at this address");
   const video = tracks.some((t) => t.type === "video");
   const [start, end] = r.t;
-  const args = [
-    "-ss",
-    String(start),
-    "-t",
-    String(end - start),
-    ...tracks.flatMap((t) => ["-map", `0:${t.path}`]),
-    "-map_metadata",
-    "-1",
-    "-map_chapters",
-    "-1",
-    "-sn",
-    "-dn",
-  ];
-  if (r.bbox) {
-    const [x, y, w, h] = r.bbox;
-    // Crop in the stored pixel grid. A box selects video only, never the soundtrack.
-    args.push("-vf", `format=yuv444p,crop=w=ceil(iw*${w}):h=ceil(ih*${h}):x=floor(iw*${x}):y=floor(ih*${y}):exact=1`);
+  const args = [...tracks.flatMap((t) => ["-map", `0:${t.path}`]), "-map_metadata", "-1", "-map_chapters", "-1", "-sn", "-dn"];
+  const selection = `start=${start}:end=${end}`;
+  if (video) {
+    const filters = [`trim=${selection}`, "showinfo=checksum=0", `setpts=PTS-${start}/TB`];
+    if (r.bbox) {
+      const [x, y, w, h] = r.bbox;
+      filters.push("format=yuv444p", `crop=w=ceil(iw*${w}):h=ceil(ih*${h}):x=floor(iw*${x}):y=floor(ih*${y}):exact=1`);
+    }
+    args.push(
+      "-vf",
+      filters.join(","),
+      "-c:v",
+      "libx264",
+      "-crf",
+      "12",
+      "-fps_mode",
+      "passthrough",
+      "-enc_time_base:v",
+      "filter",
+      "-movflags",
+      "+faststart",
+    );
   }
-  if (video) args.push("-c:v", "libx264", "-crf", "12", "-fps_mode", "passthrough", "-movflags", "+faststart");
-  if (tracks.some((t) => t.type === "audio")) args.push("-c:a", video ? "aac" : "pcm_s16le");
+  if (tracks.some((t) => t.type === "audio"))
+    args.push("-af", `asettb=1/sr,atrim=${selection},ashowinfo,asetpts=PTS-${start}/TB`, "-c:a", video ? "aac" : "pcm_s16le");
   return { start, end, tracks, video, args };
 }
 
-function run(tool: string, args: string[]): string {
-  const r = spawnSync(tool, args, { encoding: "utf8", stdio: ["ignore", "pipe", "pipe"], maxBuffer: 1024 * 1024 });
+function run(tool: string, args: string[], diagnostics = false): string {
+  const r = spawnSync(tool, args, { encoding: "utf8", stdio: ["ignore", "pipe", "pipe"], maxBuffer: 16 * 1024 * 1024 });
   if (r.error || r.status !== 0)
     throw new AthError(
       "EXTERNAL",
       `${tool} could not render the selected interval (${r.error?.message ?? r.status}). Check the local FFmpeg installation and the selected tracks.`,
     );
-  return r.stdout;
+  return diagnostics ? r.stderr : r.stdout;
 }
 
-export async function renderMedia(bytes: Uint8Array | ByteSource, intrinsics: Intrinsics, r: Region) {
+export async function renderMedia(bytes: Uint8Array | ByteSource, intrinsics: Intrinsics, r: Region, destination?: string) {
   const { args, tracks, start, end, video } = mediaPlan(intrinsics, r);
   const dir = mkdtempSync(join(tmpdir(), "ath-render-"));
   try {
@@ -91,40 +98,62 @@ export async function renderMedia(bytes: Uint8Array | ByteSource, intrinsics: In
     if (bytes instanceof Uint8Array) writeFileSync(source, bytes, { mode: 0o600 });
     else writeRange(source, bytes);
     const renderer = run("ffmpeg", ["-version"]).split("\n")[0]!;
-    run("ffmpeg", [
-      "-nostdin",
-      "-v",
-      "error",
-      "-xerror",
-      "-protocol_whitelist",
-      "file",
-      "-format_whitelist",
-      "mov,mp3,aac,ogg,ivf,h264,hevc,wav,matroska,webm,flac",
-      "-noautorotate",
-      "-i",
-      source,
-      ...args,
-      dest,
-    ]);
+    const log = run(
+      "ffmpeg",
+      [
+        "-nostdin",
+        "-hide_banner",
+        "-nostats",
+        "-copyts",
+        "-start_at_zero",
+        "-v",
+        "info",
+        "-xerror",
+        "-protocol_whitelist",
+        "file",
+        "-format_whitelist",
+        "mov,mp3,aac,ogg,ivf,h264,hevc,wav,matroska,webm,flac",
+        "-noautorotate",
+        "-i",
+        source,
+        ...args,
+        dest,
+      ],
+      true,
+    );
     const probe = JSON.parse(
-      run("ffprobe", ["-v", "error", "-show_entries", "stream=codec_type,nb_read_packets", "-count_packets", "-of", "json", dest]),
-    ) as { streams: { codec_type: string; nb_read_packets?: string }[] };
-    if (
-      probe.streams.length !== tracks.length ||
-      !tracks.every((t) => probe.streams.some((x) => x.codec_type === t.type && Number(x.nb_read_packets) > 0))
-    )
-      throw new AthError("EXTERNAL", "the selected interval did not produce every requested stream");
-    const rendered = readFileSync(dest);
+      run("ffprobe", [
+        "-v",
+        "error",
+        "-protocol_whitelist",
+        "file",
+        "-show_entries",
+        "stream=codec_type,time_base,sample_rate,width,height:frame=media_type,pts,nb_samples",
+        "-of",
+        "json",
+        dest,
+      ]),
+    );
+    const timing = measureTimeline(log, probe, { start, end, tracks }, r.bbox);
+    const digest = await blake3File(dest);
     const info: z.input<typeof renderInfo> = {
       renderer,
+      timing,
       start,
       end,
       tracks,
       mime: video ? "video/mp4" : "audio/wav",
-      blake3: await blake3Hex(rendered),
-      bytes: rendered.length,
+      blake3: digest.blake3,
+      bytes: digest.bytes,
     };
-    return { bytes: rendered, info };
+    if (!destination) return { bytes: readFileSync(dest), info };
+    const checked = await openVerifiedFile(dest, digest.blake3);
+    try {
+      writeRange(destination, checked);
+    } finally {
+      checked.close();
+    }
+    return { info };
   } finally {
     rmSync(dir, { recursive: true, force: true });
   }

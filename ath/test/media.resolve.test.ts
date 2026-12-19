@@ -10,6 +10,7 @@ import { bindEntry, entryState, type Target } from "@ath/engine/graph/binding.ts
 import { blake3Hex } from "@ath/kit/hash.ts";
 import { invoke } from "@ath/kit/invoke.ts";
 import { mediaPlan } from "@ath/verbs/media-render.ts";
+import { measureTimeline } from "@ath/verbs/media-timing.ts";
 import { ath, scratch, TESTDATA } from "./harness.ts";
 
 const recording = {
@@ -101,6 +102,14 @@ test("local resolve renders bounded, inspectable clips. No metadata-only request
     for (const x of streams) expect(Math.abs(Number(x.duration) - 1)).toBeLessThan(0.05);
     if (at.includes("bbox")) expect([streams[0]?.width, streams[0]?.height]).toEqual([160, 120]);
   }
+  const check = await cmd("resolve", `ath://${h}?t=0.515,1.055`, "--out", join(dir, "aligned.mp4"));
+  expect(check.code, check.stdout).toBe(0);
+  const { timing } = (check.json() as { data: { render: { timing: ReturnType<typeof measureTimeline> } } }).data.render;
+  expect(timing.video!.source.clock).toEqual([1, 12800]);
+  expect(timing.video!.source.pts[0]).toBe(6656);
+  expect(timing.video!.source.pts.at(-1)).toBe(13312);
+  expect(timing.video!.source.pts.length).toBe(timing.video!.clip.pts.length);
+  expect(timing.audio!.source).toEqual({ clock: [1, 44100], spans: [[22712, 46526]] });
   const dest = join(dir, "untouched");
   writeFileSync(dest, "safe");
   for (const at of ["path=1", "t=5,7", "path=1&t=0,1&bbox=0,0,1,1", "t=0,0.5;t=1,1.5"]) {
@@ -155,4 +164,43 @@ test("by-offset ISO movie reads yield the same facts, hashes and track bytes eve
   expect((await mediaFromSource(file))?.facts).toEqual({});
   first.writeBigUInt64BE(BigInt(virtualSize), 24);
   await expect(mediaFromSource(file)).rejects.toThrow("invalid box size");
+});
+
+test("the presentation map keeps gaps and variable frame spacing, refuses unknown or repeated frames", () => {
+  const video = (n: number, pts: number) => `[Parsed_showinfo_1 @ 0xabc] n: ${n} pts: ${pts} pts_time:0 fmt:yuv420p s:90x60 i:P`;
+  const audio = (n: number, pts: number) => `[Parsed_ashowinfo_1 @ 0xabc] n:${n} pts:${pts} pts_time:0 rate:1000 nb_samples:20`;
+  const log = [
+    "[Parsed_showinfo_1 @ 0xabc] config in time_base: 1/1000, frame_rate: 1/0",
+    video(0, 14),
+    video(1, 54),
+    video(2, 128),
+    audio(0, 10),
+    audio(1, 30),
+    audio(2, 110),
+  ].join("\n");
+  const probe = {
+    streams: [
+      { codec_type: "video", time_base: "1/1000", width: 45, height: 30 },
+      { codec_type: "audio", time_base: "1/1000", sample_rate: "1000" },
+    ],
+    frames: [...[4, 44, 118].map((pts) => ({ media_type: "video", pts })), { media_type: "audio", pts: 0, nb_samples: 64 }],
+  };
+  const plan = { start: 0.01, end: 0.15, tracks: [{ type: "video" }, { type: "audio" }] };
+  const box = [0.5, 0, 0.5, 0.5];
+  const timing = measureTimeline(log, probe, plan, box);
+  expect(timing.video!.source.pts).toEqual([14, 54, 128]);
+  expect(timing.video!.clip.pts).toEqual([4, 44, 118]);
+  expect(timing.video!.cropPixels).toEqual([45, 0, 45, 30]);
+  expect(timing.audio!.source.spans).toEqual([
+    [10, 50],
+    [110, 130],
+  ]);
+  expect(timing.audio!.exactSampleCount).toBe(false);
+  for (const bad of [
+    "diagnostic",
+    log.replace(video(1, 54), video(1, 14)),
+    log.replace(video(2, 128), ""),
+    log.replace(audio(1, 30), audio(1, 24)),
+  ])
+    expect(() => measureTimeline(bad, probe, plan, box)).toThrow("timeline");
 });

@@ -158,8 +158,7 @@ export const resolveCommand = defineCommand({
         const r = parseAddress(at).regions[0]!;
         if (r.t) {
           if (format?.name !== "media") throw new AthError("USAGE", "no media renderer for this format");
-          const clip = await renderMedia(got.source, intr, r);
-          writeAtomic(out, clip.bytes, 0o600);
+          const clip = await renderMedia(got.source, intr, r, out);
           data.render = clip.info;
         } else if (r.whole) writeRange(out, got.source);
         else if (r.path === undefined && r.bytes) writeRange(out, got.source, r.bytes[0], r.bytes[1]);

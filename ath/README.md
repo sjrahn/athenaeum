@@ -27,6 +27,14 @@ and the digest of the output. Frame boundaries, audio delay and sample coverage 
 checks for precise observations. The input still has to fit in memory and in a private temporary
 file. A clip stays a rendering of the original artifact. Cite the original address.
 
+The `render.timing` block separates decoded source frames from frames in the viewing copy.
+For either clock, seconds equal `pts × clock[0] / clock[1]`. Arrays correspond by frame
+position. Source timestamps are on the normalized presentation timeline. Audio spans are
+half-open ranges in sample ticks. Gaps remain separate. Encoder padding can change
+the sample count. `cropPixels` refers to the stored grid before rotation. A trace records
+what was decoded and never asserts which samples anyone reviewed. A missing, repeated
+or ambiguous timeline stops publication.
+
 Only the local CLI can write `--out`. A request for an unsupported selection fails without
 writing the entire source. The renderer makes no network request.
 
