@@ -114,8 +114,8 @@ export const ingestCommand = defineCommand({
         const sniffedHead = head ? sniffMime(head, name) : undefined;
         const byOffset =
           sniffedHead &&
-          (["application/zip", "application/epub+zip", "application/mbox"].includes(sniffedHead) ||
-            (formatOf(sniffedHead).name === "media" && head && new TextDecoder().decode(head.subarray(4, 8)) === "ftyp"));
+          formatOf(sniffedHead).fromSource &&
+          (formatOf(sniffedHead).name !== "media" || (head && new TextDecoder().decode(head.subarray(4, 8)) === "ftyp"));
         const bytes = !byOffset && size <= oneBuffer.most ? new Uint8Array(readFileSync(f)) : null;
         const hash = bytes ? await blake3Hex(bytes) : (await blake3File(f)).blake3;
         const shown = relative(ctx.cwd, f) || f;

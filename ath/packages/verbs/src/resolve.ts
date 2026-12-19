@@ -97,13 +97,23 @@ export const resolveCommand = defineCommand({
         }
         return opened;
       };
-      const intrinsicsFor = async (h: string) => {
+      const intrinsicsFor = async (h: string): Promise<Record<string, unknown>> => {
         const stored = recordView(inst, h)?.record.intrinsics;
         if (stored) return stored;
         const { source } = await acquire(h);
         const name = (supplied.get(h)?.path ?? catalog().get(h)?.[0]?.path)?.split("/").pop();
         const mime = sniffMime(source.read(0, Math.min(source.size, 65536)), name);
         if (source.size > Math.min(oneBuffer.most, 8 * 1024 * 1024)) {
+          // A raw file export needs the verified size and MIME only. An embedded
+          // file may have no record and no reader that can parse it in one buffer.
+          const region = address.regions[0];
+          if (
+            a.out &&
+            address.regions.length === 1 &&
+            (region?.whole || (region?.bytes && region.path === undefined && formatOf(mime).name !== "text")) &&
+            !address.aspect
+          )
+            return { mime, bytes: source.size };
           const result = await intrinsicsOfSource(source, mime);
           if (result) return result.value;
         }
@@ -122,11 +132,11 @@ export const resolveCommand = defineCommand({
         if (c.kind === "asset") {
           supplied.set(c.blake3, { container: hash, path });
           hash = c.blake3;
-          intr = await intrinsicsFor(hash);
           address = {
             regions: address.regions.map(({ path: _p, ...rest }) => (Object.keys(rest).length ? rest : { whole: true as const })),
             ...(address.aspect ? { aspect: address.aspect } : {}),
           };
+          intr = await intrinsicsFor(hash);
         }
       } else if (paths.size > 1) throw new AthError("USAGE", "a union routes into one constituent at most");
       for (const r of address.regions) {

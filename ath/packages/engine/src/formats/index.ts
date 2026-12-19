@@ -19,9 +19,10 @@ import {
   type J,
   registerFormat,
   textEncoding,
+  textEncodingOf,
 } from "./format.ts";
 import { inlineAssets } from "./html/assets.ts";
-import { htmlIntrinsics } from "./html/intrinsics.ts";
+import { htmlIntrinsics, htmlIntrinsicsOf } from "./html/intrinsics.ts";
 import "./html/text.ts";
 import { rasterIntrinsics } from "./image/image.ts";
 import { mboxIntrinsics, messageIntrinsics } from "./mail/intrinsics.ts";
@@ -44,6 +45,7 @@ import { ooxmlFromSource, ooxmlIntrinsics, zipIntrinsics, zipIntrinsicsOf } from
 export { type Hint, hintAt, type Op, opNamed, opNames, opProblem, Parses, parseOpRef, surfaceAt, type Unit } from "./ops.ts";
 
 const text = (b: Uint8Array) => ({ facts: {}, encoding: textEncoding(b) });
+const textFromSource = async (s: ByteSource) => ({ facts: {}, encoding: textEncodingOf(s) });
 const OOXML = [
   "application/vnd.openxmlformats-officedocument.wordprocessingml.document",
   "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
@@ -97,6 +99,7 @@ const FORMATS: Format[] = [
     container: "assets",
     version: 3,
     intrinsics: htmlIntrinsics,
+    fromSource: htmlIntrinsicsOf,
   },
   {
     name: "image",
@@ -177,6 +180,7 @@ const FORMATS: Format[] = [
     container: null,
     version: 1,
     intrinsics: text,
+    fromSource: textFromSource,
   },
   {
     name: "yaml",
@@ -188,6 +192,7 @@ const FORMATS: Format[] = [
     container: null,
     version: 1,
     intrinsics: text,
+    fromSource: textFromSource,
   },
   {
     name: "vcard",
@@ -199,6 +204,7 @@ const FORMATS: Format[] = [
     container: null,
     version: 1,
     intrinsics: text,
+    fromSource: textFromSource,
   },
   {
     name: "markdown",
@@ -210,6 +216,7 @@ const FORMATS: Format[] = [
     container: null,
     version: 1,
     intrinsics: text,
+    fromSource: textFromSource,
   },
   {
     name: "text",
@@ -221,6 +228,7 @@ const FORMATS: Format[] = [
     container: null,
     version: 1,
     intrinsics: text,
+    fromSource: textFromSource,
   },
   {
     name: "mbox",

@@ -87,6 +87,7 @@ function percent(text: string, final: boolean): [string, string] {
 }
 
 function decode(src: ByteSource, u: Uri, sink: Sink) {
+  let plainBase64 = u.base64;
   let carry = "";
   for (let at = u.body; at < u.end; at += BLOCK) {
     let text = carry + chunk(src, at, u.end);
@@ -96,14 +97,16 @@ function decode(src: ByteSource, u: Uri, sink: Sink) {
       sink(Buffer.from(text, "latin1"));
       continue;
     }
+    if (plainBase64 && !/^[a-z0-9+/_-]*={0,2}$/i.test(text)) plainBase64 = false;
     const pad = text.indexOf("=");
     if (pad >= 0) text = text.slice(0, pad);
     text = text.replace(/[^a-z0-9+/_-]/gi, "");
     const n = final || pad >= 0 ? text.length : text.length - (text.length % 4);
     if (n) sink(Buffer.from(text.slice(0, n), "base64"));
-    if (pad >= 0) break;
+    if (pad >= 0) return final && plainBase64;
     carry = text.slice(n);
   }
+  return plainBase64;
 }
 
 /** Extract just the addressed URI into a sink. The caller verifies the decoded digest. */
@@ -120,7 +123,7 @@ export function htmlAssetTo(src: ByteSource, path: string, sink: Sink): boolean 
   return true;
 }
 
-export async function inlineAssets(src: ByteSource): Promise<Constituent[]> {
+export async function inlineAssets(src: ByteSource, base64Body?: (start: number, end: number) => void): Promise<Constituent[]> {
   const entries: Constituent[] = [];
   for (const u of uris(src)) {
     const h = await blake3Stream();
@@ -128,11 +131,12 @@ export async function inlineAssets(src: ByteSource): Promise<Constituent[]> {
     const head = new Uint8Array(Math.min(65536, u.end - u.body));
     const stream = (sink: Sink) => decode(src, u, sink);
     try {
-      stream((bytes) => {
+      const plain = stream((bytes) => {
         if (size < head.length) head.set(bytes.subarray(0, head.length - size), size);
         h.update(bytes);
         size += bytes.length;
       });
+      if (plain && u.end - u.body >= 16384) base64Body?.(u.body, u.end);
     } catch (e) {
       if (e instanceof URIError) continue;
       throw e;

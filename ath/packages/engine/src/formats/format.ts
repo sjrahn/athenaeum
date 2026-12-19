@@ -97,16 +97,45 @@ export function parseIntrinsicsOp(op: unknown): { name: string; version: number 
 
 /** A text encoding as the bytes declare it: a byte-order mark, else UTF-8 where the bytes are valid UTF-8, else
  * ISO-8859-1 (§10.2). */
-export function textEncoding(b: Uint8Array): string {
+function declaredEncoding(b: Uint8Array): string | undefined {
   if (b[0] === 0xef && b[1] === 0xbb && b[2] === 0xbf) return "utf-8";
   if (b[0] === 0xff && b[1] === 0xfe) return "utf-16le";
   if (b[0] === 0xfe && b[1] === 0xff) return "utf-16be";
+  return undefined;
+}
+
+export function textEncoding(b: Uint8Array): string {
+  const declared = declaredEncoding(b);
+  if (declared) return declared;
   try {
     new TextDecoder("utf-8", { fatal: true }).decode(b);
     return "utf-8";
   } catch {
     return "iso-8859-1";
   }
+}
+
+/** Carry a split UTF-8 scalar across windows, including the final flush. A
+ * failed source read must never count as evidence of another text encoding. */
+export function textEncodingOf(source: ByteSource): string {
+  const utf8 = new TextDecoder("utf-8", { fatal: true });
+  for (let pos = 0; pos < source.size; ) {
+    const want = Math.min(256 * 1024, source.size - pos);
+    const bytes = source.read(pos, want);
+    if (bytes.length !== want) throw new AthError("CONFLICT", "text: truncated during read");
+    if (!pos) {
+      const declared = declaredEncoding(bytes);
+      if (declared) return declared;
+    }
+    pos += want;
+    try {
+      utf8.decode(bytes, { stream: pos < source.size });
+    } catch (e) {
+      if (e instanceof TypeError) return "iso-8859-1";
+      throw e;
+    }
+  }
+  return "utf-8";
 }
 
 /** A constituent as its container's intrinsics list it: path, hash, kind, then what the format defines. */

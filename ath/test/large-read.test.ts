@@ -3,7 +3,8 @@ import { readdirSync, readFileSync, utimesSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { type ResolveDeps, resolveSource } from "@ath/custody";
-import { oneBuffer } from "@ath/kit/fs.ts";
+import { textEncoding, textEncodingOf } from "@ath/engine/formats/format.ts";
+import { bytesSource, oneBuffer } from "@ath/kit/fs.ts";
 import { blake3Hex } from "@ath/kit/hash.ts";
 import { openVerifiedFile, readAll, spoolVerified, writeRange } from "@ath/kit/source.ts";
 import { ath, scratch } from "./harness.ts";
@@ -209,4 +210,64 @@ test("offsets beyond 4 GiB remain exact and large explicit exports never build a
   } finally {
     oneBuffer.most = old;
   }
+});
+
+test("an oversized standalone page can be ingested and an embedded file reopened by path or by hash", async () => {
+  const cwd = scratch(),
+    root = join(cwd, "library"),
+    env = { ATH_ACTOR: "example" };
+  expect((await ath(["instance", "init", root], { env })).code).toBe(0);
+  const data = Buffer.alloc(768 * 1024 + 50, 0x83);
+  const prefix = '<!doctype html><title>Example — 测试</title><a href="';
+  const item = `data:application/octet-stream;base64,${data.toString("base64")}`;
+  const html = Buffer.from(`${prefix}${item}">save</a>`);
+  const subject = await blake3Hex(html),
+    child = await blake3Hex(data);
+  const at = Buffer.byteLength(prefix);
+  writeFileSync(join(cwd, "large.html"), html);
+  const old = oneBuffer.most;
+  try {
+    oneBuffer.most = 256 * 1024;
+    const add = await ath(["--root", root, "--json", "ingest", "large.html"], { cwd, env });
+    expect(add.code, add.stdout).toBe(0);
+    for (const [i, uri] of [`ath://${subject}?path=${at}-${at + item.length}`, `ath://${child}`].entries()) {
+      const dest = join(cwd, `output${i}`);
+      const got = await ath(["--root", root, "--json", "resolve", uri, "--out", dest], { cwd, env });
+      expect(got.code, got.stdout).toBe(0);
+      expect(readFileSync(dest).equals(data)).toBe(true);
+    }
+    const part = join(cwd, "range.bin");
+    const selected = await ath(["--root", root, "--json", "resolve", `ath://${child}?bytes=786400,786412`, "--out", part], { cwd, env });
+    expect(selected.code, selected.stdout).toBe(0);
+    expect(readFileSync(part).equals(data.subarray(786400, 786412))).toBe(true);
+    const invalid = await ath(["--root", root, "--json", "resolve", `ath://${child}?bytes=786400,786999`, "--out", join(cwd, "unused")], {
+      cwd,
+      env,
+    });
+    expect(invalid.code).toBe(66);
+  } finally {
+    oneBuffer.most = old;
+  }
+});
+
+test("streamed text detection matches the whole file even at split or truncated code points and distinguishes bad I/O", () => {
+  const boundary = 256 * 1024;
+  for (let i = 0; i <= 4; i++) {
+    for (const tail of [Buffer.from("簡🖼ab"), Buffer.from("🖼"), Buffer.from([0xf0, 0x9f, 0x96]), Buffer.from([0xff])]) {
+      const content = Buffer.concat([Buffer.alloc(boundary - i, 97), tail]);
+      expect(textEncodingOf(bytesSource(content))).toBe(textEncoding(content));
+    }
+  }
+  for (const bytes of [Buffer.from([0xff, 0xfe]), Buffer.from([0xfe, 0xff]), Buffer.from([0xef, 0xbb, 0xbf, 0xff]), Buffer.alloc(0)]) {
+    expect(textEncodingOf(bytesSource(bytes))).toBe(textEncoding(bytes));
+  }
+  expect(() => textEncodingOf({ size: 10, read: () => new Uint8Array() })).toThrow("truncated");
+  expect(() =>
+    textEncodingOf({
+      size: 10,
+      read: () => {
+        throw new TypeError("detached");
+      },
+    }),
+  ).toThrow("detached");
 });

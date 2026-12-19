@@ -48,9 +48,13 @@ export function byteMap(text: string): Uint32Array {
   return map;
 }
 
+export function charsetLabel(encoding: string) {
+  return /^(utf-?8)$/i.test(encoding) ? "utf-8" : /^(iso-8859-1|latin1|windows-1252)$/i.test(encoding) ? "windows-1252" : "utf-8";
+}
+
 export function parseHtml(bytes: Uint8Array): HtmlDoc {
   const encoding = sniffCharset(bytes);
-  const label = /^(utf-?8)$/i.test(encoding) ? "utf-8" : /^(iso-8859-1|latin1|windows-1252)$/i.test(encoding) ? "windows-1252" : "utf-8";
+  const label = charsetLabel(encoding);
   const text = new TextDecoder(label, { ignoreBOM: true }).decode(bytes);
   const doc = parse(text, { treeAdapter: adapter, sourceCodeLocationInfo: true });
   // for a non-UTF-8 decode the byte map is 1:1 per code unit (single-byte encodings)
@@ -85,7 +89,7 @@ export function select(d: HtmlDoc, selector: string, root: Node | Node[] = d.doc
   return selectAll(selector, root as never) as Element[];
 }
 
-export function selectFirst(d: HtmlDoc, selector: string, root: Node | Node[] = d.doc): Element | null {
+export function selectFirst(d: Pick<HtmlDoc, "doc">, selector: string, root: Node | Node[] = d.doc): Element | null {
   return selectOne(selector, root as never) as Element | null;
 }
 

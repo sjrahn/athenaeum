@@ -1,9 +1,38 @@
 import { expect, test } from "bun:test";
+import type { Constituent } from "@ath/engine/formats/format.ts";
 import { htmlAssetTo, inlineAssets } from "@ath/engine/formats/html/assets.ts";
-import { dataUris } from "@ath/engine/formats/html/intrinsics.ts";
+import { htmlIntrinsicsOf } from "@ath/engine/formats/html/intrinsics.ts";
 import { bytesSource, oneBuffer } from "@ath/kit/fs.ts";
 import { blake3Hex } from "@ath/kit/hash.ts";
 import { readAll } from "@ath/kit/source.ts";
+
+// Independent whole-buffer oracle from the previous reader.
+const DATA_URI = /data:([a-z0-9!#$&^_.+-]+\/[a-z0-9!#$&^_.+-]+)?((?:;[a-z0-9!#$&^_.+-]+=[^;,"'()\s]*)*)(;base64)?,([^"'()\s<>]*)/gi;
+
+async function dataUris(bytes: Uint8Array): Promise<Constituent[]> {
+  const text = new TextDecoder("latin1").decode(bytes);
+  const out: Constituent[] = [];
+  for (const m of text.matchAll(DATA_URI)) {
+    const raw = m[4]!;
+    let payload: Uint8Array;
+    try {
+      payload = m[3] ? Uint8Array.from(Buffer.from(raw, "base64")) : new Uint8Array(Buffer.from(decodeURIComponent(raw), "latin1"));
+    } catch {
+      continue;
+    }
+    if (!payload.length) continue;
+    const a = m.index!;
+    const mediatype = (m[1] ?? "text/plain").toLowerCase();
+    out.push({
+      path: `${a}-${a + m[0].length}`,
+      blake3: await blake3Hex(payload),
+      kind: "asset",
+      fields: { mime: mediatype },
+      read: () => payload,
+    });
+  }
+  return out;
+}
 
 const block = 256 * 1024;
 const describeUri = ({ path, blake3, kind, fields }: Awaited<ReturnType<typeof dataUris>>[number]) => ({ path, blake3, kind, fields });
@@ -77,4 +106,30 @@ test("project and extract an inline recording beyond the buffer limit, without r
   } finally {
     oneBuffer.most = limit;
   }
+});
+
+test("standalone HTML metadata survives very large values, literal markers, Unicode and a split code point", async () => {
+  const encoded = Buffer.alloc(block * 2 + 7, 255).toString("base64");
+  const body = `data:image/jpeg;base64,${encoded}`;
+  const suffix = `<title>ATHA1END &amp; é雪 ${body}</title><meta name="description" content="ATHA2END # ${body}"><meta name="author" content="author ATHA1END"><audio src="${body}"></audio>`;
+  const doc = Buffer.from(`${" ".repeat(block - 1)}${suffix}`);
+  const src = {
+    size: doc.length,
+    read(a: number, n: number) {
+      if (n > block) throw Error("unbounded page read");
+      return doc.subarray(a, a + n);
+    },
+  };
+  const projected = await htmlIntrinsicsOf(src);
+  expect(projected.facts).toEqual({ title: `ATHA1END & é雪 ${body}`, description: `ATHA2END # ${body}`, author: "author ATHA1END" });
+  expect(projected.constituents?.map(describeUri)).toEqual((await dataUris(doc)).map(describeUri));
+  const utf8 = Buffer.from(`<title>${"x".repeat(block - 8)}🖼end</title>`);
+  expect((await htmlIntrinsicsOf(bytesSource(utf8))).facts.title).toBe(`${"x".repeat(block - 8)}🖼end`);
+  const latin = Buffer.from(
+    `<meta charset="iso-8859-1"><title>Café</title><img src="${body}"><meta name="generator" content="Genève">`,
+    "latin1",
+  );
+  const page = await htmlIntrinsicsOf(bytesSource(latin));
+  expect(page.facts).toEqual({ title: "Café", generator: "Genève" });
+  expect(page.encoding).toBe("iso-8859-1");
 });
