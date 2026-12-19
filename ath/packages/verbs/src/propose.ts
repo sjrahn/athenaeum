@@ -3,7 +3,7 @@
 // each scope with the hint text at its address, for a reader to stage, correct and sign. Nothing proposed is
 // derived, stored or cited unsigned.
 import { defineContract, z } from "@ath/contracts";
-import { parseAddress } from "@ath/engine/address/address.ts";
+import { contains, parseAddress } from "@ath/engine/address/address.ts";
 import { formatOf, hintAt, Parses } from "@ath/engine/formats/index.ts";
 import { containersIndex, holdings, recordView, resolvePrefix } from "@ath/engine/instance/instance.ts";
 import { type DScope, positional } from "@ath/engine/structure/derive.ts";
@@ -64,6 +64,7 @@ export const proposeCommand = defineCommand({
       const tree = [];
       if (view.tree.kind === "proposed")
         for (const { scope, path } of positional(view.tree.scopes as DScope[])) {
+          if (format.name === "media" && !contains(a.at, scope.at)) continue;
           const h = format.ops[0] ? await hintAt(parses, format.ops[0], parseAddress(scope.at).regions) : null;
           tree.push({ position: path.join("/"), form: scope.form, at: scope.at, fields: scope.fields, hint: h?.text ?? null });
         }

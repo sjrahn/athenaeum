@@ -1,14 +1,19 @@
 // hints.ts — the hints over a recording (spec §10.6.2). `media.subtitles@1`: candidate regions `t=a,b` with the text of
 // an embedded subtitle track (3GPP timed text, WebVTT samples). `audio.speech@1`: candidate regions with the speech a
 // recogniser bound on the host heard (§5.6 `host.yaml`); with none bound, there is no hint. Neither is bound or stored.
+import { formatAddress, type Region } from "../../address/address.ts";
 import { registerOp, type Unit } from "../ops.ts";
 import { type Box, boxes, child, children, str4, top, u16, u32, u64, version } from "./bmff.ts";
 
 /** A recogniser the host binds: given the bytes and their mime, the regions it heard speech in. */
 export type Recogniser = (bytes: Uint8Array, mime: string) => Promise<{ start: number; end: number; text: string }[]>;
-let recogniser: Recogniser | null = null;
-export const bindRecogniser = (r: Recogniser | null) => {
-  recogniser = r;
+export type AudioSelection = (
+  bytes: Uint8Array,
+  region: Region,
+) => Promise<{ bytes: Uint8Array; mime: string; origin: number; end: number } | null>;
+let speech: { recognise: Recogniser; select?: AudioSelection } | null = null;
+export const bindRecogniser = (recognise: Recogniser | null, select?: AudioSelection) => {
+  speech = recognise ? { recognise, ...(select ? { select } : {}) } : null;
 };
 
 const sec = (x: number) => Math.round(x * 1000) / 1000;
@@ -86,12 +91,43 @@ registerOp<Unit[]>({
 registerOp<{ bytes: Uint8Array }>({
   name: "audio.speech@1",
   kind: "hint",
-  family: "media",
+  // A decoded subtitle list has a different shape from the input to a speech recogniser.
+  family: "speech",
   parse: (bytes) => ({ bytes }),
   hint: async (d, r) => {
-    if (!recogniser || r.path !== undefined || (!r.whole && !r.t)) return null;
-    const heard = await recogniser(d.bytes, "");
-    const units = heard.map((h) => ({ text: h.text, at: `t=${sec(h.start)},${sec(h.end)}` })).filter((u) => within(u, r));
+    const bound = speech;
+    if (!bound || r.bbox || (!r.whole && !r.t)) return null;
+    // A recogniser cannot widen a bounded request. Only the host's trusted local renderer
+    // sees source bytes. Without a selector an interval cannot be served.
+    const selection = bound.select
+      ? await bound.select(d.bytes, r)
+      : r.whole
+        ? { bytes: d.bytes, mime: "", origin: 0, end: Infinity }
+        : null;
+    if (!selection || selection.origin < 0 || !(selection.origin < selection.end)) return null;
+    if (r.t && (selection.origin < r.t[0] || selection.end > r.t[1])) return null;
+    const heard = await bound.recognise(selection.bytes, selection.mime);
+    if (!Array.isArray(heard)) return null;
+    const units: Unit[] = [];
+    for (const h of heard) {
+      if (
+        !h ||
+        typeof h.text !== "string" ||
+        !h.text.trim() ||
+        !Number.isFinite(h.start) ||
+        !Number.isFinite(h.end) ||
+        h.start < 0 ||
+        h.end <= h.start ||
+        selection.origin + h.end > selection.end
+      )
+        return null;
+      units.push({
+        text: h.text,
+        at: formatAddress({
+          regions: [{ ...(r.path === undefined ? {} : { path: r.path }), t: [selection.origin + h.start, selection.origin + h.end] }],
+        }),
+      });
+    }
     return units.length ? { text: units.map((u) => u.text).join("\n"), units } : null;
   },
 });

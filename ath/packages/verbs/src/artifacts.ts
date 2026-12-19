@@ -16,15 +16,16 @@ import {
   type Site,
   type Tree,
 } from "@ath/custody";
-import { formatOf } from "@ath/engine/formats/index.ts";
+import { formatOf, intrinsicsOf } from "@ath/engine/formats/index.ts";
 import { mboxMemberTo } from "@ath/engine/formats/mail/window.ts";
-import { bindRecogniser } from "@ath/engine/formats/media/hints.ts";
+import { type AudioSelection, bindRecogniser } from "@ath/engine/formats/media/hints.ts";
 import { sniffMime } from "@ath/engine/formats/sniff.ts";
 import { zipMemberTo } from "@ath/engine/formats/zip/roster.ts";
 import { containersIndex, type Instance, recordView } from "@ath/engine/instance/instance.ts";
 import { AthError } from "@ath/kit/errors.ts";
 import { readAll } from "@ath/kit/source.ts";
 import type { KitCtx } from "@ath/kit/types.ts";
+import { renderMedia } from "./media-render.ts";
 import { openSites } from "./sites.ts";
 
 /** A site as a route: the local store always looked in; another only where the index believes it holds the hash; an
@@ -161,6 +162,29 @@ export function resolver(
   };
 }
 
+/** A recogniser receives PCM from exactly one audio track. A gap, ambiguous track or
+ * unmeasured boundary needs review and yields no hint. Clip times map back in sample ticks. */
+export const selectSpeech: AudioSelection = async (bytes, r) => {
+  if (r.bbox || (!r.whole && !r.t)) return null;
+  const mime = sniffMime(bytes);
+  if (formatOf(mime).name !== "media") return null;
+  const intr = (await intrinsicsOf(bytes, mime)).value;
+  const indexed = (intr.constituents ?? []) as { path: string; intrinsics?: { type?: string; duration?: number } }[];
+  const audio = indexed.filter((t) => t.intrinsics?.type === "audio" && (r.path === undefined || r.path === t.path));
+  if (indexed.length && audio.length !== 1) return null;
+  if (!indexed.length && (!mime.startsWith("audio/") || r.path !== undefined)) return null;
+  const path = audio[0]?.path;
+  const t = r.t ?? [0, Number(audio[0]?.intrinsics?.duration ?? intr.duration)];
+  if (!t.every(Number.isFinite) || t[0] < 0 || t[1] <= t[0]) return null;
+  const clip = await renderMedia(bytes, intr, { t, ...(path === undefined ? {} : { path }) });
+  const timing = clip.info.timing.audio;
+  if (!timing?.exactSampleCount || timing.source.spans.length !== 1 || timing.clip.spans.length !== 1 || !clip.bytes) return null;
+  const [first, last] = timing.source.spans[0]!;
+  const hz = timing.source.clock[1];
+  if (first / hz < t[0] || last / hz > t[1]) return null;
+  return { bytes: clip.bytes, mime: clip.info.mime, origin: first / hz, end: last / hz };
+};
+
 /** Bind what `host.yaml` names: `speech: {command: [argv…]}`, a recogniser that reads the recording on stdin and
  * prints the regions it heard as JSON, `[{"start": s, "end": e, "text": "…"}]`. */
 export function bindHost(ctx: KitCtx): void {
@@ -184,10 +208,9 @@ export function bindHost(ctx: KitCtx): void {
     throw new AthError("CONFIG", `${p}: speech.command is a list of strings`);
   bindRecogniser(async (bytes) => {
     const r = Bun.spawnSync(argv as string[], { stdin: new Blob([bytes as unknown as ArrayBuffer]), stdout: "pipe", stderr: "pipe" });
-    if (r.exitCode !== 0)
-      throw new AthError("EXTERNAL", `the recogniser exited ${r.exitCode}: ${r.stderr.toString().trim().split("\n").pop()}`);
+    if (r.exitCode !== 0) throw new AthError("EXTERNAL", `the recogniser exited ${r.exitCode}`);
     const out = JSON.parse(r.stdout.toString()) as { start: number; end: number; text: string }[];
     if (!Array.isArray(out)) throw new AthError("EXTERNAL", "the recogniser printed no list of regions");
     return out;
-  });
+  }, selectSpeech);
 }

@@ -35,6 +35,12 @@ the sample count. `cropPixels` refers to the stored grid before rotation. A trac
 what was decoded and never asserts which samples anyone reviewed. A missing, repeated
 or ambiguous timeline stops publication.
 
+If configured in `host.yaml`, a speech helper receives audio in WAV format on stdin.
+A timed request selects one audio track and a contiguous measured interval. The command
+returns a JSON list of `{start,end,text}` in seconds relative to that excerpt. The host
+converts the result to source time. An ambiguous track or insufficient timing information
+yields no speech hint. Use only a trusted local helper. External services are never required.
+
 Only the local CLI can write `--out`. A request for an unsupported selection fails without
 writing the entire source. The renderer makes no network request.
 
