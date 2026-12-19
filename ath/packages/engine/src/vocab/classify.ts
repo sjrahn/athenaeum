@@ -6,7 +6,7 @@
 // some container matches); `origin` (an `origins` entry has, at the pointer, a matching value, or any).
 import { byCodePoint } from "@ath/kit/canonical.ts";
 import { delimiterFor, parseCsv } from "../formats/csv/parse.ts";
-import { patternMatches, type SelectParse, selectParse, selects } from "../select/select.ts";
+import { patternMatches, type SelectParse, selectorFamily, selectParse, selects } from "../select/select.ts";
 import { all, refinesChain } from "./load.ts";
 import type { Vocabulary } from "./terms.ts";
 
@@ -85,8 +85,8 @@ export async function classify(v: Vocabulary, p: Probe, stored?: string): Promis
   let cached: Promise<SelectParse | null> | null = null;
   const parse = () =>
     (cached ??= (async () => {
-      const b = await p.bytes();
-      return b ? selectParse(b, p.mime, (p.intrinsics.constituents as { path: string }[] | undefined) ?? []) : null;
+      const b = selectorFamily(p.mime) === "container" ? null : await p.bytes();
+      return selectParse(b, p.mime, (p.intrinsics.constituents as { path: string }[] | undefined) ?? []);
     })());
   const scored: { name: string; conditions: number; depth: number }[] = [];
   for (const [name, lines] of v.shapes) {

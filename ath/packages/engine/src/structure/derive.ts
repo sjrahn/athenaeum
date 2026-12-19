@@ -285,11 +285,14 @@ export function deriveTree(
   v: Vocabulary,
   shape: string,
   mime: string,
-  bytes: Uint8Array,
+  bytes: Uint8Array | null,
   parse: SelectParse | null,
   intrinsics: J,
 ): DScope[] {
-  if (formatOf(mime).name === "csv") return deriveSheet(v, shape, bytes, mime).scopes;
+  if (formatOf(mime).name === "csv") {
+    if (!bytes) throw new AthError("CONFLICT", "a sheet requires source bytes");
+    return deriveSheet(v, shape, bytes, mime).scopes;
+  }
   return [...deriveSpine(v, shape, intrinsics), ...(parse ? deriveSelect(v, shape, parse) : [])];
 }
 

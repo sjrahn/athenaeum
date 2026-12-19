@@ -10,7 +10,7 @@ import { allPages } from "@ath/engine/formats/pdf/words.ts";
 import { sniffMime } from "@ath/engine/formats/sniff.ts";
 import { type ContainerRef, containersIndex, type Instance, recordView } from "@ath/engine/instance/instance.ts";
 import type { RecordDoc, Scope } from "@ath/engine/record/document.ts";
-import { selectParse } from "@ath/engine/select/select.ts";
+import { selectorFamily, selectParse } from "@ath/engine/select/select.ts";
 import { type ChromeRun, chromeOf, type DScope, deriveTree, positional } from "@ath/engine/structure/derive.ts";
 import { type Classification, classify } from "@ath/engine/vocab/classify.ts";
 import { all, type LoadedVocabulary, loadVocabulary, refinesChain } from "@ath/engine/vocab/load.ts";
@@ -123,17 +123,18 @@ export function viewer(inst: Instance, resolve: (h: string) => Promise<Resolved>
         ...(record?.chrome ?? []),
       ];
       const needsTree = shape.shape && (format.class === "structured" || (format.class === "rendered" && !record?.scopes));
-      const b = rules.length || needsTree ? await bytes(hash) : null;
-      const parse = b ? selectParse(b, mime, (intrinsics.constituents as { path: string }[] | undefined) ?? []) : null;
-      if (format.class === "structured" && shape.shape && b)
+      const roster = selectorFamily(mime) === "container";
+      const b = !roster && (rules.length || needsTree) ? await bytes(hash) : null;
+      const parse = selectParse(b, mime, (intrinsics.constituents as { path: string }[] | undefined) ?? []);
+      if (format.class === "structured" && shape.shape && (b || roster))
         tree = { kind: "derived", scopes: deriveTree(v, shape.shape, mime, b, parse, intrinsics) };
       else if (record?.scopes) tree = { kind: "stored", scopes: record.scopes };
-      else if (format.class === "rendered" && shape.shape && b) {
+      else if (format.class === "rendered" && shape.shape && (b || roster)) {
         const proposed = deriveTree(v, shape.shape, mime, b, parse, intrinsics);
         if (proposed.length) tree = { kind: "proposed", scopes: proposed };
       }
-      if (rules.length && b)
-        chrome = chromeOf(rules, parse, mime === "application/pdf" && rules.some((r) => r.repeats) ? await allPages(b) : null);
+      if (rules.length && (b || roster))
+        chrome = chromeOf(rules, parse, b && mime === "application/pdf" && rules.some((r) => r.repeats) ? await allPages(b) : null);
       return { hash, record, holder: rv?.holder ?? null, intrinsics, mime, format, shape, tree, chrome };
     },
   };

@@ -4,8 +4,11 @@
 import { describe, expect, test } from "bun:test";
 import { copyFileSync, readFileSync } from "node:fs";
 import { join } from "node:path";
+import { openInstance } from "@ath/engine/instance/instance.ts";
 import { byDesignators } from "@ath/engine/structure/designate.ts";
 import { emptyVocabulary } from "@ath/engine/vocab/terms.ts";
+import { hostPaths } from "@ath/kit/xdg.ts";
+import { viewer } from "@ath/verbs/view.ts";
 import { ath, scratch, TESTDATA } from "./harness.ts";
 
 const SYN = join(TESTDATA, "synthetic");
@@ -76,6 +79,33 @@ describe("vocab", () => {
 });
 
 describe("tree", () => {
+  test("a projected movie shape selects its track roster without opening any source", async () => {
+    const root = await instance();
+    await add(root, "forms", "stream", { pred: "reads", val: "none" });
+    await add(
+      root,
+      "shapes",
+      "recording",
+      { pred: "matches", val: { mime: "video/mp4", selector: "1" } },
+      { pred: "select", val: { selector: "*", form: "stream" } },
+    );
+    const hash = "8".repeat(64);
+    const intrinsics = { mime: "video/mp4", constituents: [{ path: "0" }, { path: "1" }] };
+    let reads = 0;
+    const inst = openInstance(root, hostPaths({ HOME: root }));
+    const view = await viewer(
+      inst,
+      async () => {
+        reads++;
+        throw new Error("source unavailable");
+      },
+      { hash, intrinsics },
+    ).view(hash);
+    expect(reads).toBe(0);
+    expect(view.shape.shape).toBe("recording");
+    expect(view.tree.kind).toBe("proposed");
+    expect(view.tree.scopes.map((s) => s.at)).toEqual(["path=0", "path=1"]);
+  });
   test("a thread's tree derived through its shape; a zip's route scopes; the scope a position names", async () => {
     const root = await instance();
     await add(root, "forms", "message", { pred: "reads", val: "text" }, { pred: "field", val: { name: "sender", type: "string" } });

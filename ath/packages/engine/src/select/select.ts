@@ -118,8 +118,12 @@ export type SelectParse =
   | { family: "rfc822"; doc: Message }
   | { family: "container"; constituents: { path: string }[] };
 
-export function selectParse(bytes: Uint8Array, mime: string, constituents: { path: string }[] = []): SelectParse | null {
+/** Container selectors require only the recorded paths. A missing payload cannot
+ * stand in for an empty document of a format that actually parses bytes. */
+export function selectParse(bytes: Uint8Array | null, mime: string, constituents: { path: string }[] = []): SelectParse | null {
   const family = selectorFamily(mime);
+  if (family === "container") return { family, constituents };
+  if (!bytes) return null;
   switch (family) {
     case "html":
       return { family, doc: parseHtml(bytes) };
@@ -131,8 +135,6 @@ export function selectParse(bytes: Uint8Array, mime: string, constituents: { pat
       return { family, doc: parseMarkdown(bytes) };
     case "rfc822":
       return { family, doc: parseMessage(bytes) };
-    case "container":
-      return { family, constituents };
     default:
       return null;
   }
