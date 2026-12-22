@@ -93,11 +93,11 @@ def test_claim_rows_parse_apart_from_file_rows_with_their_own_reasons(ledger):
 
 
 def test_a_claim_row_resolves_before_its_files_row_one_hop():
-    claim_lineage = {"old:a": "new-fact"}
+    claim_rows = {"old:a": {"to": "new-fact", "reason": "split"}}
     lineage = {"old": "survivor"}
-    assert resolve_claim_ref("old:a", claim_lineage, lineage) == "new-fact"
-    assert resolve_claim_ref("old:b", claim_lineage, lineage) == "survivor:b"
-    assert resolve_claim_ref("live:c", claim_lineage, lineage) == "live:c"
+    assert resolve_claim_ref("old:a", claim_rows, lineage) == ["new-fact"]
+    assert resolve_claim_ref("old:b", claim_rows, lineage) == ["survivor:b"]
+    assert resolve_claim_ref("live:c", claim_rows, lineage) == ["live:c"]
 
 
 # ---------- check ---------- #

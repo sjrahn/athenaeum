@@ -404,12 +404,26 @@ def get_claim(
 def _claim_redirect(
     cid: str, request: Request, ctx: Ctx, plane: str, grants: frozenset[str],
 ) -> Response:
-    """The 307 for a claim id the lineage map moves (§4.1), or a fail-closed 404."""
+    """The 307 for a claim id the lineage map moves (§4.1), or a fail-closed 404. Several
+    claims in its place (v47.3) answer 300 with all of them, and none chosen: a caller who
+    may not see every one gets the 404, never a part shown as the whole (§12)."""
     lineage, _ = load_lineage(ctx.ledger_root)
-    claim_lineage = {k: v["to"] for k, v in load_claim_lineage_rows(ctx.ledger_root).items()}
-    to = resolve_claim_ref(cid, claim_lineage, lineage)
-    if to == cid:
+    targets = resolve_claim_ref(cid, load_claim_lineage_rows(ctx.ledger_root), lineage)
+    if targets == [cid]:
         raise HTTPException(404, "not found")
+    urls = [_moved_url(to, ctx, plane, grants) for to in targets]
+    etag = _etag(ctx.instance_commit, plane, f"redirect:{cid}:{' '.join(targets)}".encode())
+    headers = {"ETag": etag, "Vary": "Authorization"}
+    if request.headers.get("if-none-match") == etag:
+        return Response(status_code=304, headers=headers)
+    if len(urls) > 1:
+        return JSONResponse({"replaced": cid, "claims": urls}, status_code=300, headers=headers)
+    return RedirectResponse(url=urls[0], status_code=307, headers=headers)
+
+
+def _moved_url(to: str, ctx: Ctx, plane: str, grants: frozenset[str]) -> str:
+    """The path of a claim or fact a lineage row names, or 404 where it is not there or the
+    caller may not see it."""
     m = CLAIM_ID_RE.match(to)
     target_fact = _fact_by_id(ctx.ledger_root, m.group(1) if m else to)
     if target_fact is None:
@@ -429,14 +443,7 @@ def _claim_redirect(
         if target_claim is not None and not claim_is_visible(
                 target_claim, sources, ctx.join, ctx.datasets, grants, declared=declared):
             raise HTTPException(404, "not found")
-    etag = _etag(ctx.instance_commit, plane, f"redirect:{cid}:{to}".encode())
-    if request.headers.get("if-none-match") == etag:
-        return Response(status_code=304, headers={"ETag": etag, "Vary": "Authorization"})
-    url = f"/facts/{m.group(1)}/claims/{m.group(2)}" if m else f"/facts/{to}"
-    redirect = RedirectResponse(url=url, status_code=307)
-    redirect.headers["ETag"] = etag
-    redirect.headers["Vary"] = "Authorization"
-    return redirect
+    return f"/facts/{m.group(1)}/claims/{m.group(2)}" if m else f"/facts/{to}"
 
 
 # --------------------------------------------------------------------- /scope

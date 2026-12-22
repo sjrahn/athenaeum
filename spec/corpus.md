@@ -2,7 +2,7 @@
 spec_id: ATH
 part: II
 title: "Athenaeum Specification — Part II: The Corpus"
-version: 47.2
+version: 47.3
 status: current
 license: "CC BY-SA 4.0"
 date_created: 2026-02-08

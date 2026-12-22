@@ -35,11 +35,13 @@ from ledger.model import (
     CLAIM_ID_RE,
     MOVE_REASONS,
     SLUG_RE,
+    as_to,
     is_redirect,
     load_claim_lineage_rows,
     load_json_dir,
     load_lineage_rows,
     next_source_key,
+    row_targets,
     source_target,
 )
 
@@ -103,7 +105,7 @@ def plan_move(ledger_root: Path, claim_id: str, to: str, reason: str) -> dict:
         if to in claim_rows:
             return refuse(f"{to!r} is a retired claim id (facts/LINEAGE.json) — occupied")
 
-    elif stranded := sorted(k for k, r in claim_rows.items() if r.get("to") == claim_id
+    elif stranded := sorted(k for k, r in claim_rows.items() if claim_id in row_targets(r)
                             and r.get("reason") == "replaced"):
         return refuse(f"{claim_id!r} stands in for {', '.join(stranded)}, and a `replaced` "
                       "row never names a bare fact (§4.1)")
@@ -185,8 +187,9 @@ def plan_move(ledger_root: Path, claim_id: str, to: str, reason: str) -> dict:
 
     # --------------------------------------------------------------- lineage
     for key, row in list(claim_rows.items()):
-        if row.get("to") == claim_id:
-            claim_rows[key] = {"to": to, "reason": row.get("reason")}
+        if claim_id in (old := row_targets(row)):
+            claim_rows[key] = {"to": as_to(to if t == claim_id else t for t in old),
+                               "reason": row.get("reason")}
             plan["lineage_retargeted"].append({"key": key, "old_target": claim_id,
                                                "new_target": to})
     claim_rows[claim_id] = {"to": to, "reason": reason}

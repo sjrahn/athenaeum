@@ -1,5 +1,6 @@
 """`replaced` claim-grain lineage rows and `ath ledger replace-claim` (spec/ledger.md §4.1,
-§7.3, §12, §13.1; v47.2, owner ruling 2026-12-22).
+§7.3, §12, §13.1; v47.2 and, for several claims in one's place, v47.3, owner rulings
+2026-12-22).
 
 A claim retires because living claims on the same fact now state what it stated, written in
 their own right from the same text. The row is a forwarding address, never an identity.
@@ -13,14 +14,16 @@ from pathlib import Path
 import pytest
 
 from ledger import ranged as ranged_mod
-from ledger._cli import _cmd_replace_claim
+from ledger._cli import _cmd_project, _cmd_replace_claim
 from ledger.check import run_check
 from ledger.corpora import CorpusJoin
+from ledger.export import _emit_claim_lineage
 from ledger.merge import MergeError, apply_merge, plan_merge
 from ledger.migrate_ranged import apply_fold, plan_fold
 from ledger.model import load_claim_lineage_rows
 from ledger.moveclaim import plan_move
 from ledger.replaceclaim import _location_only, apply_replace, held, plan_replace
+from ledger.worklist import worklist
 from tests.test_ledger_check import system  # noqa: F401 — a fixture
 from tests.test_migrate_ranged_v47_1 import _setup
 
@@ -304,11 +307,190 @@ def test_a_ranged_claim_is_matched_at_every_revision(system: Path) -> None:  # n
     one = _array("std:elements", [(folded["evidence"][0]["source"], Q1)])
     _write(ledger, "facts/ruleset/std.json", {**fact, "claims": [folded, one]})
     err = plan_replace(ledger, [("std:program-rule", "std:elements")])["errors"]
-    assert "never retires into several" in err[0]
+    assert "witnesses its revision(s)" in err[0]
+    # separate claims state its revisions: together they stand in its place (v47.3)
+    first, *rest = sorted(fact["sources"])
+    split = [_array("std:elements-a", [(first, Q1)]),
+             _array("std:elements-b", [(k, Q1) for k in rest])]
+    _write(ledger, "facts/ruleset/std.json", {**fact, "claims": [folded, *split]})
+    both = ["std:elements-a", "std:elements-b"]
+    assert plan_replace(ledger, [("std:program-rule", both)])["errors"] == []
+    for one in both:
+        assert "its revision(s)" in plan_replace(ledger, [("std:program-rule", one)])["errors"][0]
     every = [(k, Q1) for k in fact["sources"]]
     _write(ledger, "facts/ruleset/std.json", {
         **fact, "claims": [folded, _array("std:elements", every)]})
     assert plan_replace(ledger, [("std:program-rule", "std:elements")])["errors"] == []
+
+
+# ---------- several claims in its place (v47.3) ---------- #
+
+NOTE, HIST = "tool05:elements-note", "tool05:history"
+Q3 = "The clarification adds a third rule."
+
+
+@pytest.fixture()
+def two_texts(ledger: Path) -> Path:
+    """A claim that also drew on a clarification (s3, another text state)."""
+    def add(fact, c):
+        c["rules"]["value"].append({"rule": "third"})
+        c["rules"]["evidence"].append({"source": "s3", "kind": "direct", "element": 2,
+                                       "quote": "adds a third rule"})
+        fact["claims"].append(_array(NOTE, [("s3", Q3)]))
+    _edit(ledger, add)
+    return ledger
+
+
+def _rows(root: Path) -> dict:
+    return _read(root, "facts/LINEAGE.json")
+
+
+def test_a_claim_drawn_from_two_texts_retires_into_two(two_texts):
+    assert "another text state" in plan_replace(two_texts, [(OLD, NEW)])["errors"][0]
+    plan = plan_replace(two_texts, [(OLD, [NEW, NOTE])])
+    assert plan["errors"] == [] and plan["review"] == []
+    apply_replace(two_texts, plan)
+    assert _rows(two_texts) == {OLD: {"to": [NEW, NOTE], "reason": "replaced"}}
+    assert _errors(two_texts) == []
+
+
+@pytest.mark.parametrize("to, why", [
+    ([NEW, NOTE, NEW], "once"),
+    ([], "once"),
+    ([NEW, "tool05:none"], "no living claim"),
+    ([NEW, "tool05"], "never names a bare fact"),
+    ([NEW, OLD], "retires in the same pass"),
+])
+def test_every_claim_named_must_stand(two_texts, to, why):
+    plan = plan_replace(two_texts, [(OLD, to)])
+    assert why in plan["errors"][0] and plan["_writes"] == {}
+
+
+def test_a_claim_the_others_make_unnecessary_is_refused(two_texts):
+    _edit(two_texts, lambda f, c: f["claims"].append(_array("tool05:again", [("s1", Q1)])))
+    errors = plan_replace(two_texts, [(OLD, [NEW, NOTE, "tool05:again"])])["errors"]
+    assert len(errors) == 1 and "'tool05:again' is not needed" in errors[0]
+
+
+def test_two_documents_under_one_expression_are_both_named(two_texts):
+    # an amendment rostered beside the version it amends: one text state, two claims
+    _edit(two_texts, lambda f, c: f["artifacts"][2].update(expression="v3-0"))
+    assert plan_replace(two_texts, [(OLD, [NEW, NOTE])])["errors"] == []
+    # a quote found in neither may sit in either: then a person decides
+    _edit(two_texts, lambda f, c: c["rules"]["evidence"][2].update(quote="a third, joined rule"))
+    plan = plan_replace(two_texts, [(OLD, [NEW, NOTE])])
+    assert plan["errors"] == []
+    assert [r["items"] for r in plan["review"] if r["kind"] == "perhaps not needed"] == [[NOTE]]
+
+
+def test_every_replacement_is_held_to_the_status_review(two_texts):
+    _edit(two_texts, lambda f, c: (c["rules"].update(status="confirmed"),
+                                   c["elements"].update(status="confirmed")))
+    plan = plan_replace(two_texts, [(OLD, [NEW, NOTE])])
+    assert [r["items"] for r in plan["review"] if r["kind"] == "status"] \
+        == [[f"confirmed → provisional ({NOTE})"]]
+
+
+@pytest.mark.parametrize("row, why", [
+    ({"to": [NEW], "reason": "replaced"}, "two or more distinct"),
+    ({"to": [], "reason": "replaced"}, "two or more distinct"),
+    ({"to": [NEW, NEW], "reason": "replaced"}, "two or more distinct"),
+    ({"to": [NEW, "tool05"], "reason": "replaced"}, "two or more distinct"),
+    ({"to": [NEW, HIST], "reason": "rekeyed"}, "only a `replaced` row names several"),
+    ({"to": [NEW, "tool05:none"], "reason": "replaced"}, "no living claim 'tool05:none'"),
+    ({"to": [NEW, HIST], "reason": "replaced", "elements": {}}, "unknown keys"),
+])
+def test_the_shape_of_a_list(ledger, row, why):
+    _write(ledger, "facts/LINEAGE.json", {"tool05:a": row})
+    assert any(why in e for e in _errors(ledger))
+
+
+def test_a_list_member_that_retires_is_exchanged(two_texts):
+    _write(two_texts, "facts/LINEAGE.json", {
+        "tool05:one": {"to": OLD, "reason": "rekeyed"},
+        "tool05:two": {"to": [HIST, OLD], "reason": "replaced"},
+        "tool05:three": {"to": [NOTE, OLD], "reason": "replaced"}})
+    plan = plan_replace(two_texts, [(OLD, [NEW, NOTE])])
+    assert plan["errors"] == [] and len(plan["lineage_retargeted"]) == 3
+    apply_replace(two_texts, plan)
+    rows = _rows(two_texts)
+    assert rows["tool05:one"] == {"to": [NEW, NOTE], "reason": "replaced"}
+    assert rows["tool05:two"]["to"] == [HIST, NEW, NOTE]
+    assert rows["tool05:three"]["to"] == [NOTE, NEW], "each claim named once"
+    assert _errors(two_texts) == []
+
+
+def test_a_list_that_comes_down_to_one_is_a_string(two_texts):
+    apply_replace(two_texts, plan_replace(two_texts, [(OLD, [NEW, NOTE])]))
+    _edit(two_texts, lambda f, c: (f["claims"].append(
+        _array("tool05:whole", [("s1", Q1), ("s1", Q2), ("s3", Q3)]))))
+    apply_replace(two_texts, plan_replace(two_texts, [(NEW, "tool05:whole"),
+                                                      (NOTE, "tool05:whole")]))
+    assert _rows(two_texts)[OLD] == {"to": "tool05:whole", "reason": "replaced"}
+
+
+def test_a_list_follows_a_move_and_a_merge(two_texts):
+    apply_replace(two_texts, plan_replace(two_texts, [(OLD, [NEW, NOTE])]))
+    _write(two_texts, "facts/tool/tool06.json", {"id": "tool06", "type": "tool",
+                                                 "name": "Tool 06", "sources": {}, "claims": []})
+    plan = plan_move(two_texts, NOTE, "tool06:elements", "rekeyed")
+    assert json.loads(plan["_writes"]["facts/LINEAGE.json"])[OLD] \
+        == {"to": [NEW, "tool06:elements"], "reason": "replaced"}
+    assert "never names a bare fact" in plan_move(two_texts, NOTE, "tool06", "split")["errors"][0]
+    apply_merge(two_texts, plan_merge(two_texts, None, "tool05", "tool06"))
+    assert _rows(two_texts)[OLD]["to"] == ["tool06:elements", "tool06:elements-note"]
+    assert _errors(two_texts) == []
+
+
+def test_a_list_follows_a_fold(system: Path) -> None:  # noqa: F811
+    ledger = _setup(system)
+    fact = _read(ledger, "facts/ruleset/std.json")
+    olds = [c["id"] for c in fact["claims"] if c["predicate"] == "program-rule"]
+    other = next(c["id"] for c in fact["claims"] if c["id"] not in olds) \
+        if len(fact["claims"]) > len(olds) else None
+    _write(ledger, "facts/LINEAGE.json", {
+        "std:a": {"to": olds[:2], "reason": "replaced"},
+        **({"std:b": {"to": [other, olds[0]], "reason": "replaced"}} if other else {})})
+    apply_fold(ledger, plan_fold(ledger, "std", "program-rule"), CorpusJoin([]), {})
+    rows = load_claim_lineage_rows(ledger)
+    assert rows["std:a"] == {"to": "std:program-rule", "reason": "replaced"}
+    if other:
+        assert rows["std:b"]["to"] == [other, "std:program-rule"]
+    assert _errors(ledger) == []
+
+
+def test_a_reference_lands_on_all_of_them_and_none_is_chosen(two_texts, capsys, monkeypatch):
+    apply_replace(two_texts, plan_replace(two_texts, [(OLD, [NEW, NOTE])]))
+    r = _resolve(two_texts, f"ledger://{OLD}")
+    assert r.error == "" and r.replaced == OLD and r.claim_ids == [NEW, NOTE]
+    assert r.claim_id is None and r.whole is None
+    doc = ranged_mod.projection_json(r)
+    assert doc["claims"] == [NEW, NOTE] and doc["claim"] is None
+    r = _resolve(two_texts, f"ledger://{OLD}#0")
+    assert "unresolvable" in r.error and r.claim_ids == [NEW, NOTE]
+    monkeypatch.setattr("ledger._cli._system", lambda _root: (two_texts, None, None))
+    assert _cmd_project([f"ledger://{OLD}"]) == 0
+    assert f"{NEW}, {NOTE}" in capsys.readouterr().out
+
+
+def test_the_worklist_and_the_export_name_every_one(two_texts):
+    apply_replace(two_texts, plan_replace(two_texts, [(OLD, [NEW, NOTE])]))
+    assert any(f"{NEW}, {NOTE}" in ln for ln in worklist(two_texts, OLD))
+    assert any(OLD in ln for ln in worklist(two_texts, NOTE))
+    w = _Lines()
+    _emit_claim_lineage(w, load_claim_lineage_rows(two_texts), lambda to: True)
+    assert len(w.rows) == 3, "deprecated once, replaced by each"
+    w = _Lines()
+    _emit_claim_lineage(w, load_claim_lineage_rows(two_texts), lambda to: False)
+    assert w.rows == []
+
+
+class _Lines:
+    def __init__(self) -> None:
+        self.rows: list[tuple] = []
+
+    def add(self, *row) -> None:
+        self.rows.append(row)
 
 
 # ---------- references (§12) ---------- #
@@ -389,3 +571,12 @@ def test_the_batch_command_is_dry_by_default(ledger, capsys, monkeypatch):
     assert _cmd_replace_claim(["--batch", str(batch), "--apply"]) == 0
     assert load_claim_lineage_rows(ledger) == {OLD: {"to": NEW, "reason": "replaced"}}
     assert _cmd_replace_claim([OLD, NEW]) == 1, "already retired"
+
+
+def test_the_command_takes_several(two_texts, monkeypatch):
+    monkeypatch.setattr("ledger._cli._system", lambda _root: (two_texts, None, None))
+    batch = two_texts / "batch.txt"
+    batch.write_text(f"{OLD} {NEW} {NOTE}\n", encoding="utf-8")
+    assert _cmd_replace_claim(["--batch", str(batch)]) == 0
+    assert _cmd_replace_claim([OLD, NEW, NOTE, "--apply"]) == 0
+    assert load_claim_lineage_rows(two_texts)[OLD]["to"] == [NEW, NOTE]

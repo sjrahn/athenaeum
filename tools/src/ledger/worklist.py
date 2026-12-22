@@ -19,6 +19,7 @@ from ledger.model import (
     load_claim_lineage_rows,
     load_json_dir,
     load_lineage,
+    row_targets,
 )
 
 
@@ -65,9 +66,10 @@ def worklist(ledger_root: Path, ref: str) -> list[str]:
     if CLAIM_ID_RE.match(ref):  # *(v49)* claim id → what names it, and where it went
         if ref in claim_rows:
             row = claim_rows[ref]
-            out.append(f"retired {ref} → {row['to']} ({row['reason']}, facts/LINEAGE.json)")
+            out.append(f"retired {ref} → {', '.join(row_targets(row))} ({row['reason']}, "
+                       "facts/LINEAGE.json)")
         for key, row in sorted(claim_rows.items()):
-            if row.get("to") == ref:
+            if ref in row_targets(row):
                 out.append(f"lineage {key} → {ref} ({row['reason']}, facts/LINEAGE.json)")
         for path, o in interps.items():
             where = str(path.relative_to(ledger_root))
@@ -85,9 +87,9 @@ def worklist(ledger_root: Path, ref: str) -> list[str]:
         if target == ref:
             out.append(f"lineage {key} → {ref} (facts/LINEAGE.json)")
     for key, row in sorted(claim_rows.items()):
-        m = CLAIM_ID_RE.match(str(row.get("to")))
-        if row.get("to") == ref or (m and m.group(1) == ref):
-            out.append(f"lineage {key} → {row['to']} ({row['reason']}, facts/LINEAGE.json)")
+        if any(t.split(":", 1)[0] == ref for t in row_targets(row)):
+            out.append(f"lineage {key} → {', '.join(row_targets(row))} ({row['reason']}, "
+                       "facts/LINEAGE.json)")
     for path, o in facts.items():
         where = str(path.relative_to(ledger_root))
         if o.get("subject") == ref or ref in (o.get("participants") or []):

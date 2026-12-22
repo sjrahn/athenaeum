@@ -23,11 +23,13 @@ from ledger.check import run_check
 from ledger.corpora import CorpusJoin
 from ledger.model import (
     CLAIM_ID_RE,
+    as_to,
     is_redirect,
     load_claim_lineage_rows,
     load_json_dir,
     load_lineage_rows,
     next_source_key,
+    row_targets,
     source_target,
 )
 
@@ -436,12 +438,13 @@ def plan_merge(ledger_root: Path, join: CorpusJoin | None, loser: str, survivor:
     # claim-grain rows pointing INTO the loser follow its claims (one-hop rule): a row whose
     # `to` is the loser now names the survivor, one naming a moved claim names its new id
     for key, row in list(claim_rows.items()):
-        to = str(row.get("to"))
-        new_to = survivor if to == loser else claim_rename_map.get(to)
-        if new_to is not None:
-            claim_rows[key] = {"to": new_to, "reason": row.get("reason")}
-            plan["lineage_retargeted"].append({"key": key, "old_target": to,
-                                               "new_target": new_to})
+        old = row_targets(row)
+        new = [survivor if t == loser else claim_rename_map.get(t, t) for t in old]
+        if new != old:
+            claim_rows[key] = {"to": as_to(new), "reason": row.get("reason")}
+            plan["lineage_retargeted"].extend(
+                {"key": key, "old_target": o, "new_target": n}
+                for o, n in zip(old, new, strict=True) if o != n)
 
     # ------------------------------------------------- reference rewrite pass
     touched_paths: set[Path] = set()

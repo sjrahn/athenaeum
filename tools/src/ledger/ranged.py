@@ -19,7 +19,7 @@ from dataclasses import dataclass, field
 
 import blake3
 
-from ledger.model import CORPUS_URI_RE, canonical_claim_state, derived_uri
+from ledger.model import CORPUS_URI_RE, canonical_claim_state, derived_uri, row_targets
 
 # A revision tag (§4.2): `2-1-2`, `d2026-10-27`, `c2026-06-21`, `t2026-10-28T15:20`,
 # `t2026-10-28T15:20Z`, `t2026-10-28T15:20+01:00`. It is case-sensitive, because the
@@ -794,6 +794,9 @@ class Resolved:
     #: the claim the reference named, when a `replaced` row (v47.2) put another in its place:
     #: what was found is `claim_id`, never the content originally cited (§12)
     replaced: str | None = None
+    #: the claims in its place where the row names several (v47.3). The reference stands for
+    #: all of them: none is chosen, so `claim_id` and `whole` stay None
+    claim_ids: list[str] = field(default_factory=list)
     error: str = ""
     hops: list[str] = field(default_factory=list)
 
@@ -807,7 +810,8 @@ def resolve_reference(
     its `projection` when the reference carries no `@`, and remaps `#N` through its
     `elements` (absent means identity; an index the map does not carry is unresolvable).
     A `replaced` row (v47.2) lands on a DIFFERENT claim, read whole and reported in
-    `Resolved.replaced`; nothing carries, so a `#N` through it is unresolvable.
+    `Resolved.replaced`; nothing carries, so a `#N` through it is unresolvable. Where the row
+    names several claims (v47.3) they are listed in `Resolved.claim_ids` and none is read.
     *ranged_field(fact, predicate)* says whether a claim sits under a ranged field.
     Selection on an unfolded claim is unresolvable. On a claim that is not ranged, `@`
     selects nothing and the claim reads whole."""
@@ -821,7 +825,8 @@ def resolve_reference(
     n = int(m.group("n")) if m.group("n") is not None else None
     row = claim_rows.get(cid)
     if row is not None:
-        out.hops.append(f"{cid} → {row['to']} ({row['reason']})")
+        targets = row_targets(row)
+        out.hops.append(f"{cid} → {', '.join(targets)} ({row['reason']})")
         if row["reason"] == "ranged":
             if sel is None and isinstance(row.get("projection"), str):
                 sel = row["projection"]
@@ -834,10 +839,15 @@ def resolve_reference(
                 n = els[str(n)]
         elif row["reason"] == "replaced":
             out.replaced = cid
+            if len(targets) > 1:
+                out.claim_ids = targets
+            elif n is not None:
+                out.claim_id = targets[0]
             if n is not None:
-                out.claim_id = row["to"]
-                out.error = (f"{cid!r} was replaced by {row['to']!r}, a different claim: "
+                what = "a different claim" if len(targets) == 1 else "different claims"
+                out.error = (f"{cid!r} was replaced by {', '.join(map(repr, targets))}, {what}: "
                              f"#{n} does not carry over — unresolvable (§4.1)")
+            if out.error or out.claim_ids:
                 return out
         cid = row["to"]
     else:
@@ -947,6 +957,8 @@ def projection_json(r: Resolved) -> dict:
     doc: dict = {"ref": r.ref, "claim": r.claim_id, "hops": r.hops}
     if r.replaced:
         doc["replaced"] = r.replaced
+    if r.claim_ids:
+        doc["claims"] = r.claim_ids
     if r.error:
         doc["error"] = r.error
     if r.projection is not None:

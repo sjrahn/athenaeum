@@ -263,7 +263,8 @@ privacy grounds. An asserted `sensitivity: private` override is upward-only and 
 a pair-edge's sides). Never rename or merge by deletion — a merge leaves a redirect tombstone
 and moves the claims. Execute a merge only when the dispatch explicitly asks; otherwise an
 identity hypothesis is the deliverable. A claim that other claims on the same fact now stand
-in for is never deleted: it retires as `replaced` (v47.2, `ath ledger replace-claim`), only
+in for is never deleted: it retires as `replaced` (`ath ledger replace-claim`, into one claim
+or the several that hold it together), only
 when the dispatch asks, and after its notes are reviewed and every standing `based_on`
 naming it is re-pointed. A `ledger://` reference to it lands on a different claim, and a `#N`
 on it resolves to nothing.

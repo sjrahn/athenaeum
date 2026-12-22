@@ -95,6 +95,7 @@ from ledger.model import (
     load_claim_lineage_rows,
     load_json_dir,
     load_lineage_rows,
+    row_targets,
 )
 from ledger.schemas import load_schemas
 from ledger.scope import make_resolver
@@ -611,14 +612,15 @@ def _emit_lineage(
 
 def _emit_claim_lineage(w: _Writer, claim_rows: dict[str, dict], visible_target) -> None:
     """*(v49, §4.1)* A claim that left a living file: its old claim IRI is deprecated and
-    replaced by where it lives now — the claim it became, or the fact it became."""
+    replaced by where it lives now — the claim it became, or the fact it became, or each of
+    the claims that replaced it (v47.3)."""
     for old_id, row in sorted(claim_rows.items()):
-        to = row.get("to")
-        if not isinstance(to, str) or not visible_target(to):
-            continue
-        new = claim_iri(to) if CLAIM_ID_RE.match(to) else fact_iri(to)
-        w.add(_ref(claim_iri(old_id)), "owl:deprecated", "true")
-        w.add(_ref(claim_iri(old_id)), _ref(IAO_TERM_REPLACED_BY), _ref(new))
+        visible = [t for t in row_targets(row) if visible_target(t)]
+        if visible:
+            w.add(_ref(claim_iri(old_id)), "owl:deprecated", "true")
+        for to in visible:
+            new = claim_iri(to) if CLAIM_ID_RE.match(to) else fact_iri(to)
+            w.add(_ref(claim_iri(old_id)), _ref(IAO_TERM_REPLACED_BY), _ref(new))
 
 
 # --------------------------------------------------------------- roster

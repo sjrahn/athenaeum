@@ -62,15 +62,16 @@ Commands:
                 --apply executes behind the check gate, --json for the plan;
                 --batch FILE runs many moves (`CLAIM TO [REASON]` per line)
                 behind one gate
-  replace-claim CLAIM TO  a claim retires because other claims on the same fact
-                now state what it stated (§4.1 `replaced`, v47.2): TO is the
-                living claim that stands in its place, on the same text state.
+  replace-claim CLAIM TO [TO ...]  a claim retires because other claims on
+                the same fact now state what it stated (§4.1 `replaced`,
+                v47.2): TO is the living claim that stands in its place, on the
+                same text state, or the several that do together (v47.3).
                 Refuses a disputed claim and one an open or standing
                 interpretation or another claim's value names; lists for review
                 what only a person can judge (quotes not found, the author's
                 notes, prose naming it, status); dry-run by default, --apply
                 behind the check gate, --json for the plan; --batch FILE retires
-                many (`CLAIM TO` per line) in one pass
+                many (`CLAIM TO [TO ...]` per line) in one pass
   migrate-ranged FACT PREDICATE  fold version-split claims into one ranged
                 claim (v47.1, §5.6): revisions from the roster, the oldest
                 claim's indices kept, later claims matched by authored notes
@@ -963,11 +964,11 @@ def _cmd_replace_claim(argv: Sequence[str]) -> int:
         "v47.2) — dry-run by default.",
     )
     ap.add_argument("claim", nargs="?", help="the claim id that retires (`file-id:short`)")
-    ap.add_argument("to", nargs="?", help="the living claim on the same fact that stands in "
-                                          "its place")
+    ap.add_argument("to", nargs="*", help="the living claim on the same fact that stands in "
+                                          "its place, or the several that do together")
     ap.add_argument("--batch", type=Path, metavar="FILE",
-                    help="many, one `CLAIM TO` per line (`#` comments), in one pass behind "
-                         "ONE check gate")
+                    help="many, one `CLAIM TO [TO ...]` per line (`#` comments), in one pass "
+                         "behind ONE check gate")
     ap.add_argument("--apply", action="store_true", help="execute (default: dry-run)")
     ap.add_argument("--json", action="store_true",
                     help="print the full plan as JSON, every item for review included")
@@ -980,9 +981,9 @@ def _cmd_replace_claim(argv: Sequence[str]) -> int:
                     for ln in ns.batch.read_text(encoding="utf-8").splitlines()]
         except OSError as e:
             ap.error(str(e))
-        batch = [tuple(r) for r in rows if r]
-        if bad := next((r for r in batch if len(r) != 2), None):
-            ap.error(f"{ns.batch}: expected `CLAIM TO`, got {' '.join(bad)!r}")
+        if bad := next((r for r in rows if len(r) == 1), None):
+            ap.error(f"{ns.batch}: expected `CLAIM TO [TO ...]`, got {bad[0]!r}")
+        batch = [(r[0], r[1:]) for r in rows if r]
     elif ns.claim and ns.to:
         batch = [(ns.claim, ns.to)]
     else:
@@ -1013,6 +1014,8 @@ def _cmd_replace_claim(argv: Sequence[str]) -> int:
 
 
 def _print_replace(plan: dict, apply: bool) -> None:
+    from ledger.model import row_targets
+
     mode = "APPLYING" if apply else "DRY RUN"
     n = sum(r["elements"] for r in plan["replaced"].values())
     print(f"[{mode}] replace-claim: {len(plan['replaced'])} claim(s), {n} element(s)")
@@ -1021,9 +1024,10 @@ def _print_replace(plan: dict, apply: bool) -> None:
     for w in plan["warnings"]:
         print(f"  WARN   {w}")
     for key, row in plan["rows"].items():
-        print(f"  lineage {key} → {row['to']} (replaced)")
+        print(f"  lineage {key} → {', '.join(row_targets(row))} (replaced)")
     for r in plan["lineage_retargeted"]:
-        print(f"  retarget lineage {r['key']}: {r['old_target']} → {r['new_target']} "
+        print(f"  retarget lineage {r['key']}: {r['old_target']} → "
+              f"{', '.join(row_targets({'to': r['new_target']}))} "
               f"({r['old_reason']} → replaced)")
     for fid, keys in plan["sources_pruned"].items():
         print(f"  sources leave {fid}: {', '.join(keys)}")
@@ -1163,7 +1167,10 @@ def _cmd_project(argv: Sequence[str]) -> int:
     else:
         for hop in r.hops:
             print(f"via {hop}")
-        if r.replaced:
+        if r.claim_ids:
+            print(f"replaced: {r.replaced} is retired; it stands for all of these, different "
+                  f"claims, each read by its own id (§12): {', '.join(r.claim_ids)}")
+        elif r.replaced:
             print(f"replaced: {r.replaced} is retired; what follows is {r.claim_id}, "
                   "a different claim (§12)")
         if r.projection is not None:

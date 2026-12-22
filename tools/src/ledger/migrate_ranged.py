@@ -56,10 +56,12 @@ from ledger.check import run_check
 from ledger.corpora import CorpusJoin
 from ledger.merge import MergeError, _dump, apply_merge, write_all
 from ledger.model import (
+    as_to,
     is_redirect,
     load_claim_lineage_rows,
     load_json_dir,
     load_lineage_rows,
+    row_targets,
 )
 from ledger.schemas import load_domain_schemas, load_schemas
 
@@ -631,8 +633,10 @@ def plan_fold(ledger_root: Path, fact_id: str, predicate: str,
                 for k, r in plan["rows"].items()})
     # v47.2 (§4.1): a `replaced` row whose claim now folds follows it, and stays `replaced`
     for k, r in raw.items():
-        if isinstance(r, dict) and r.get("reason") == "replaced" and r.get("to") in retired:
-            raw[k] = {"to": survivor_id, "reason": "replaced"}
+        if isinstance(r, dict) and r.get("reason") == "replaced" \
+                and retired & set(old := row_targets(r)):
+            raw[k] = {"to": as_to(survivor_id if t in retired else t for t in old),
+                      "reason": "replaced"}
     plan["_writes"] = {rel_fact: _dump(new_fact),
                        "facts/LINEAGE.json": json.dumps(raw, indent=1, ensure_ascii=False)
                        + "\n"}

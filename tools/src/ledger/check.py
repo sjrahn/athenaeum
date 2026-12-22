@@ -67,6 +67,7 @@ from ledger.model import (
     load_json_dir,
     load_lineage,
     resolve_claim_ref,
+    row_targets,
 )
 from ledger.schemas import (
     extends_chain_errors,
@@ -813,7 +814,6 @@ def run_check(
     # A key is a retired CLAIM id: occupied forever, so it may not name a living claim; its
     # `to` (a fact id, or a claim id) must live, one hop only, like a file-grain row's.
     claim_rows = load_claim_lineage_rows(ledger_root)
-    claim_lineage = {k: v["to"] for k, v in claim_rows.items()}
     # v47.1 (§4.1, §13.1 Graph): a `ranged` row names a living CLAIM, its `projection`
     # parses under §12, and its `elements` maps index strings to indices of that claim
     for key, row in claim_rows.items():
@@ -853,17 +853,18 @@ def run_check(
     # one-hop loop's to check, below), and carries no key but `to` and `reason` (the row
     # shape, `load_lineage_rows`)
     for key, row in claim_rows.items():
-        if row.get("reason") == "replaced" and not CLAIM_ID_RE.match(row["to"]):
+        if row.get("reason") == "replaced" and not all(map(CLAIM_ID_RE.match, row_targets(row))):
             rep.err("facts/LINEAGE.json", f"replaced row {key!r}: `to` {row['to']!r} must be "
                                           "the living claim that stands in its place, never "
                                           "a bare fact (§4.1)")
-    for key, target in claim_lineage.items():
+    for key in claim_rows:
         if key in claims_by_id:
             rep.err("facts/LINEAGE.json", f"claim-grain lineage key {key!r} collides with a "
                                           f"living claim (in {rel(claims_by_id[key][0])}) — "
                                           "a retired claim id stays occupied")
+    for key, target in ((k, t) for k, row in claim_rows.items() for t in row_targets(row)):
         tm = CLAIM_ID_RE.match(target)
-        if target in claim_lineage or (tm and tm.group(1) in lineage) or target in lineage:
+        if target in claim_rows or (tm and tm.group(1) in lineage) or target in lineage:
             rep.err("facts/LINEAGE.json", f"lineage row {key!r} -> {target!r}: {target!r} is "
                                           "itself retired — retarget to where it lives now "
                                           "(one-hop rule)")
@@ -876,9 +877,9 @@ def run_check(
 
     def moved(claim_ref: str) -> str:
         """The §4.1 hint for an internal reference naming a claim that has moved."""
-        to = resolve_claim_ref(claim_ref, claim_lineage, lineage)
-        return (f" — it moved to {to!r} (facts/LINEAGE.json); internal references are "
-                "rewritten when a claim moves (§4.1)") if to != claim_ref else ""
+        to = resolve_claim_ref(claim_ref, claim_rows, lineage)
+        return (f" — it moved to {', '.join(map(repr, to))} (facts/LINEAGE.json); internal "
+                "references are rewritten when a claim moves (§4.1)") if to != [claim_ref] else ""
 
     def replaced_for(claim_ref: str, status: object) -> bool:
         """*(v47.2, §4.1)* The one case where an internal reference may name a retired

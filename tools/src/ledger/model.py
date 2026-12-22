@@ -11,7 +11,7 @@ from __future__ import annotations
 import calendar
 import json
 import re
-from collections.abc import Mapping
+from collections.abc import Iterable, Mapping
 from pathlib import Path
 
 import blake3
@@ -119,7 +119,8 @@ STATE_RE = re.compile(r"^blake3:[0-9a-f]{64}$")
 # a claim-grain key (`file-id:short`, one claim leaving a file that lives on, v49) is
 # `split` (it became, or joined, another fact) or `rekeyed` (it moved to a sibling concept),
 # `ranged` (v47.1: folded into a ranged claim), or `replaced` (v47.2: living claims on the
-# same fact now state what it stated — a forwarding address, never an identity).
+# same fact now state what it stated — a forwarding address, never an identity; its `to` may
+# be a list of several, v47.3: read any row's `to` through `row_targets`).
 LINEAGE_REASONS = {"merged", "renamed"}
 CLAIM_LINEAGE_REASONS = {"split", "rekeyed", "ranged", "replaced"}
 # the reasons under which the claim itself moved, content and all (`move-claim`)
@@ -200,11 +201,20 @@ def _read_lineage(ledger_root: Path) -> tuple[dict[str, dict], dict[str, dict], 
             RANGED_ROW_KEYS if claim_grain and v.get("reason") == "ranged" else set())
         if unknown:
             errors.append(f"facts/LINEAGE.json: entry {k!r} unknown keys {sorted(unknown)}")
-        to = v.get("to")
-        if not isinstance(to, str) or not to:
-            errors.append(f"facts/LINEAGE.json: entry {k!r} missing string `to`")
+        to, reason = v.get("to"), v.get("reason")
+        if claim_grain and reason == "replaced" and isinstance(to, list):  # v47.3
+            if len(to) < 2 or not all(isinstance(t, str) and CLAIM_ID_RE.match(t) for t in to) \
+                    or len(set(to)) != len(to):
+                errors.append(f"facts/LINEAGE.json: replaced entry {k!r} `to` {to!r} must be "
+                              "one claim id, or a list of two or more distinct ones (§4.1)")
+                continue
+            claim_rows[k] = {"to": list(to), "reason": reason}
             continue
-        reason = v.get("reason")
+        if not isinstance(to, str) or not to:
+            errors.append(f"facts/LINEAGE.json: entry {k!r} missing string `to`"
+                          + (" (only a `replaced` row names several claims, §4.1)"
+                             if isinstance(to, list) else ""))
+            continue
         allowed = CLAIM_LINEAGE_REASONS if claim_grain else LINEAGE_REASONS
         if reason not in allowed:
             grain = "a claim-grain row" if claim_grain else "a file-grain row"
@@ -249,23 +259,38 @@ def load_lineage_rows(ledger_root: Path) -> tuple[dict[str, dict], list[str]]:
 def load_claim_lineage_rows(ledger_root: Path) -> dict[str, dict]:
     """`facts/LINEAGE.json`'s CLAIM-grain rows (§4.1, v49): `{"file-id:short": {"to":
     "fact-id[:short]", "reason": "split"|"rekeyed"|"ranged"|"replaced"}}` — one claim that
-    left a file which lives on. Parse errors are `load_lineage_rows`'s to report."""
+    left a file which lives on. A `replaced` row's `to` may be a list (v47.3): read it through
+    `row_targets`. Parse errors are `load_lineage_rows`'s to report."""
     return _read_lineage(ledger_root)[1]
 
 
+def row_targets(row: Mapping) -> list[str]:
+    """Everything a lineage row's `to` names: one id, or the several claims of a `replaced`
+    row (§4.1, v47.3)."""
+    to = row.get("to")
+    return [str(t) for t in to] if isinstance(to, list) else [str(to)]
+
+
+def as_to(targets: Iterable[str]) -> str | list[str]:
+    """`row_targets` back to a row's `to`: each target once, one of them as a string."""
+    once = list(dict.fromkeys(targets))
+    return once[0] if len(once) == 1 else once
+
+
 def resolve_claim_ref(
-    claim_id: str, claim_lineage: Mapping[str, str], lineage: Mapping[str, str]
-) -> str:
+    claim_id: str, claim_rows: Mapping[str, Mapping], lineage: Mapping[str, str]
+) -> list[str]:
     """Where a held claim id now lives (§4.1), one hop only: a claim-grain row for the id
     itself first (a claim that left its file — its `to` is a fact id, the claim having
-    become that fact, or a claim id), else the file-grain row for its file with the short
-    preserved (a merged/renamed concept). An id no row names is returned unchanged."""
-    if claim_id in claim_lineage:
-        return claim_lineage[claim_id]
+    become that fact, or a claim id, or the several claims that replaced it), else the
+    file-grain row for its file with the short preserved (a merged/renamed concept). An id
+    no row names is returned unchanged."""
+    if claim_id in claim_rows:
+        return row_targets(claim_rows[claim_id])
     m = CLAIM_ID_RE.match(claim_id)
     if m and m.group(1) in lineage:
-        return f"{lineage[m.group(1)]}:{m.group(2)}"
-    return claim_id
+        return [f"{lineage[m.group(1)]}:{m.group(2)}"]
+    return [claim_id]
 
 
 def load_lineage(ledger_root: Path) -> tuple[dict[str, str], list[str]]:

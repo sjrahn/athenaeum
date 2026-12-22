@@ -1165,6 +1165,25 @@ def test_undeclared_tenancy_falls_to_the_instance_tier_floor_not_public(
     assert r_owner_rec.status_code == 200
 
 
+def test_several_claims_in_a_retired_ones_place_are_all_named(instance: Path) -> None:
+    """v47.3 (§4.1, §12): no redirect chooses one; a caller who may not see every one gets
+    the same 404 as for an id that never was."""
+    lineage_path = instance / "ledger" / "facts" / "LINEAGE.json"
+    lineage = json.loads(lineage_path.read_text(encoding="utf-8"))
+    lineage[f"{FACT_PUBLIC}:old"] = {
+        "to": [f"{FACT_PUBLIC}:colour", f"{FACT_MIXED}:secret"], "reason": "replaced"}
+    lineage_path.write_text(json.dumps(lineage), encoding="utf-8")
+    client = _client(instance)
+    url = f"/facts/{FACT_PUBLIC}/claims/old"
+    assert client.get(url, follow_redirects=False).status_code == 404
+    r = client.get(url, headers=_owner_headers(), follow_redirects=False)
+    assert r.status_code == 300 and "location" not in r.headers
+    assert r.json() == {"replaced": f"{FACT_PUBLIC}:old", "claims": [
+        f"/facts/{FACT_PUBLIC}/claims/colour", f"/facts/{FACT_MIXED}/claims/secret"]}
+    assert client.get(url, headers={**_owner_headers(), "if-none-match": r.headers["etag"]},
+                      follow_redirects=False).status_code == 304
+
+
 def test_a_moved_claim_redirects_through_its_lineage_row(instance: Path) -> None:
     """v49 (§4.1): a claim-grain row moves one held claim id; a file-grain row moves every
     claim of a retired file with its short preserved. The destination's visibility is
