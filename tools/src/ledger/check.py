@@ -33,6 +33,7 @@ from ledger.model import (
     CLAIM_ID_RE,
     CLAIM_KEYS,
     CLAIM_STATUSES,
+    CLOSED_STATUSES,
     CONCEPT_KEYS,
     CONFIDENCES,
     CORPUS_URI_RE,
@@ -848,6 +849,14 @@ def run_check(
             elif size is not None and not 0 <= nv < size:
                 rep.err("facts/LINEAGE.json", f"ranged row {key!r}: elements {ok!r} → {nv} "
                                               f"is out of range for {target!r}")
+    # v47.2 (§4.1, §13.1 Graph): a `replaced` row names a living CLAIM (its living is the
+    # one-hop loop's to check, below), and carries no key but `to` and `reason` (the row
+    # shape, `load_lineage_rows`)
+    for key, row in claim_rows.items():
+        if row.get("reason") == "replaced" and not CLAIM_ID_RE.match(row["to"]):
+            rep.err("facts/LINEAGE.json", f"replaced row {key!r}: `to` {row['to']!r} must be "
+                                          "the living claim that stands in its place, never "
+                                          "a bare fact (§4.1)")
     for key, target in claim_lineage.items():
         if key in claims_by_id:
             rep.err("facts/LINEAGE.json", f"claim-grain lineage key {key!r} collides with a "
@@ -870,6 +879,13 @@ def run_check(
         to = resolve_claim_ref(claim_ref, claim_lineage, lineage)
         return (f" — it moved to {to!r} (facts/LINEAGE.json); internal references are "
                 "rewritten when a claim moves (§4.1)") if to != claim_ref else ""
+
+    def replaced_for(claim_ref: str, status: object) -> bool:
+        """*(v47.2, §4.1)* The one case where an internal reference may name a retired
+        claim: a CLOSED interpretation keeps the id it argued from, and a `replaced` row
+        satisfies it. An open or standing one is re-pointed by hand."""
+        return status in CLOSED_STATUSES \
+            and (claim_rows.get(claim_ref) or {}).get("reason") == "replaced"
 
     # ------------------------------------------------------------------ claims
     private_claims = 0
@@ -1423,7 +1439,7 @@ def run_check(
             if QUALIFIED_URI_RE.match(b):
                 rep.err(where, f"based_on {b!r} uses the retired qualified corpus form")
                 continue
-            if b not in claims_by_id:
+            if b not in claims_by_id and not replaced_for(b, st):
                 rep.err(where, f"based_on entry {b!r} is neither a citation nor a known "
                                f"claim id{moved(b)}")
         for a in o.get("about") or []:
@@ -1486,7 +1502,9 @@ def run_check(
                 rep.err(where, "challenges must be {claim, state, element?, revisions?}")
             else:
                 target = str(challenges.get("claim", ""))
-                if target not in claims_by_id:
+                if target not in claims_by_id and replaced_for(target, st):
+                    pass  # the pin describes the retired claim: never read against `to` (§7.3)
+                elif target not in claims_by_id:
                     rep.err(where, f"challenges unknown claim {target!r}{moved(target)}")
                 else:
                     if st == "standing":

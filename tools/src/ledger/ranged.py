@@ -791,6 +791,9 @@ class Resolved:
     projection: Projection | None = None
     #: the claim read whole (not ranged, or no `@` on a folded claim)
     whole: dict | None = None
+    #: the claim the reference named, when a `replaced` row (v47.2) put another in its place:
+    #: what was found is `claim_id`, never the content originally cited (§12)
+    replaced: str | None = None
     error: str = ""
     hops: list[str] = field(default_factory=list)
 
@@ -803,6 +806,8 @@ def resolve_reference(
     lineage map's one hop (§4.1). A `ranged` row lands on its ranged claim. It applies
     its `projection` when the reference carries no `@`, and remaps `#N` through its
     `elements` (absent means identity; an index the map does not carry is unresolvable).
+    A `replaced` row (v47.2) lands on a DIFFERENT claim, read whole and reported in
+    `Resolved.replaced`; nothing carries, so a `#N` through it is unresolvable.
     *ranged_field(fact, predicate)* says whether a claim sits under a ranged field.
     Selection on an unfolded claim is unresolvable. On a claim that is not ranged, `@`
     selects nothing and the claim reads whole."""
@@ -827,6 +832,13 @@ def resolve_reference(
                                  "elements remap — unresolvable (§4.1)")
                     return out
                 n = els[str(n)]
+        elif row["reason"] == "replaced":
+            out.replaced = cid
+            if n is not None:
+                out.claim_id = row["to"]
+                out.error = (f"{cid!r} was replaced by {row['to']!r}, a different claim: "
+                             f"#{n} does not carry over — unresolvable (§4.1)")
+                return out
         cid = row["to"]
     else:
         fm = re.match(r"^([^:]+):(.+)$", cid)
@@ -933,6 +945,8 @@ def load_reference_context(ledger_root):
 def projection_json(r: Resolved) -> dict:
     """A resolved reference as the `ath ledger project --json` document."""
     doc: dict = {"ref": r.ref, "claim": r.claim_id, "hops": r.hops}
+    if r.replaced:
+        doc["replaced"] = r.replaced
     if r.error:
         doc["error"] = r.error
     if r.projection is not None:

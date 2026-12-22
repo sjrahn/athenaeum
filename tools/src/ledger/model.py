@@ -117,9 +117,15 @@ STATE_RE = re.compile(r"^blake3:[0-9a-f]{64}$")
 # The lineage row `reason` vocabulary (§4.1) — closed, grown by amendment. A row's GRAIN
 # picks its half: a file-grain key (`old-id`, a whole concept retired) is `merged`/`renamed`;
 # a claim-grain key (`file-id:short`, one claim leaving a file that lives on, v49) is
-# `split` (it became, or joined, another fact) or `rekeyed` (it moved to a sibling concept).
+# `split` (it became, or joined, another fact) or `rekeyed` (it moved to a sibling concept),
+# `ranged` (v47.1: folded into a ranged claim), or `replaced` (v47.2: living claims on the
+# same fact now state what it stated — a forwarding address, never an identity).
 LINEAGE_REASONS = {"merged", "renamed"}
-CLAIM_LINEAGE_REASONS = {"split", "rekeyed", "ranged"}
+CLAIM_LINEAGE_REASONS = {"split", "rekeyed", "ranged", "replaced"}
+# the reasons under which the claim itself moved, content and all (`move-claim`)
+MOVE_REASONS = {"split", "rekeyed"}
+# the interpretation statuses under which an argument is over (§7.3)
+CLOSED_STATUSES = {"promoted", "refuted", "retired"}
 # v47.1 (§4.1): the keys only a `ranged` row carries — the `elements` remap
 # {"old-index": new-index}, the `projection` the retired claim stood for, and its
 # version `qualifier` as written (informational, never used for resolution)
@@ -242,8 +248,8 @@ def load_lineage_rows(ledger_root: Path) -> tuple[dict[str, dict], list[str]]:
 
 def load_claim_lineage_rows(ledger_root: Path) -> dict[str, dict]:
     """`facts/LINEAGE.json`'s CLAIM-grain rows (§4.1, v49): `{"file-id:short": {"to":
-    "fact-id[:short]", "reason": "split"|"rekeyed"}}` — one claim that left a file which
-    lives on. Parse errors are `load_lineage_rows`'s to report."""
+    "fact-id[:short]", "reason": "split"|"rekeyed"|"ranged"|"replaced"}}` — one claim that
+    left a file which lives on. Parse errors are `load_lineage_rows`'s to report."""
     return _read_lineage(ledger_root)[1]
 
 

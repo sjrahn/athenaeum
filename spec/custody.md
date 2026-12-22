@@ -2,7 +2,7 @@
 spec_id: ATH
 part: IV
 title: "Athenaeum Specification — Part IV: Custody"
-version: 47.1
+version: 47.2
 status: current
 license: "CC BY-SA 4.0"
 date_created: 2026-08-19

@@ -62,6 +62,15 @@ Commands:
                 --apply executes behind the check gate, --json for the plan;
                 --batch FILE runs many moves (`CLAIM TO [REASON]` per line)
                 behind one gate
+  replace-claim CLAIM TO  a claim retires because other claims on the same fact
+                now state what it stated (§4.1 `replaced`, v47.2): TO is the
+                living claim that stands in its place, on the same text state.
+                Refuses a disputed claim and one an open or standing
+                interpretation or another claim's value names; lists for review
+                what only a person can judge (quotes not found, the author's
+                notes, prose naming it, status); dry-run by default, --apply
+                behind the check gate, --json for the plan; --batch FILE retires
+                many (`CLAIM TO` per line) in one pass
   migrate-ranged FACT PREDICATE  fold version-split claims into one ranged
                 claim (v47.1, §5.6): revisions from the roster, the oldest
                 claim's indices kept, later claims matched by authored notes
@@ -947,6 +956,85 @@ def _print_move(summary: dict, apply: bool) -> None:
         print(f"  lineage {key} → {row['to']} ({row['reason']})")
 
 
+def _cmd_replace_claim(argv: Sequence[str]) -> int:
+    ap = _base_parser(
+        "ath ledger replace-claim",
+        "Retire a claim that other claims on its fact now stand in for (§4.1 `replaced`, "
+        "v47.2) — dry-run by default.",
+    )
+    ap.add_argument("claim", nargs="?", help="the claim id that retires (`file-id:short`)")
+    ap.add_argument("to", nargs="?", help="the living claim on the same fact that stands in "
+                                          "its place")
+    ap.add_argument("--batch", type=Path, metavar="FILE",
+                    help="many, one `CLAIM TO` per line (`#` comments), in one pass behind "
+                         "ONE check gate")
+    ap.add_argument("--apply", action="store_true", help="execute (default: dry-run)")
+    ap.add_argument("--json", action="store_true",
+                    help="print the full plan as JSON, every item for review included")
+    ns = ap.parse_args(list(argv))
+    if ns.batch is not None:
+        if ns.claim or ns.to:
+            ap.error("--batch takes its claims from FILE, not CLAIM TO")
+        try:
+            rows = [ln.split("#", 1)[0].split()
+                    for ln in ns.batch.read_text(encoding="utf-8").splitlines()]
+        except OSError as e:
+            ap.error(str(e))
+        batch = [tuple(r) for r in rows if r]
+        if bad := next((r for r in batch if len(r) != 2), None):
+            ap.error(f"{ns.batch}: expected `CLAIM TO`, got {' '.join(bad)!r}")
+    elif ns.claim and ns.to:
+        batch = [(ns.claim, ns.to)]
+    else:
+        ap.error("CLAIM and TO are required (or --batch FILE)")
+    ledger_root, join, datasets = _system(ns.root)
+    from ledger.replaceclaim import ReplaceError, apply_replace, plan_replace
+
+    plan = plan_replace(ledger_root, batch)
+    if ns.json:
+        print(json.dumps({k: v for k, v in plan.items() if not k.startswith("_")}, indent=2,
+                         ensure_ascii=False))
+    else:
+        _print_replace(plan, ns.apply)
+    if plan["errors"]:
+        print(f"\nrefused ({len(plan['errors'])} reasons); nothing applied", file=sys.stderr)
+        return 1
+    if not ns.apply:
+        print("\n(dry run — pass --apply to execute)", file=sys.stderr if ns.json else None)
+        return 0
+    try:
+        apply_replace(ledger_root, plan, join, datasets)
+    except ReplaceError as e:
+        print(f"ath ledger replace-claim: {e}", file=sys.stderr)
+        return 1
+    print(f"\napplied: {len(plan['replaced'])} claim(s) retired as replaced",
+          file=sys.stderr if ns.json else None)
+    return 0
+
+
+def _print_replace(plan: dict, apply: bool) -> None:
+    mode = "APPLYING" if apply else "DRY RUN"
+    n = sum(r["elements"] for r in plan["replaced"].values())
+    print(f"[{mode}] replace-claim: {len(plan['replaced'])} claim(s), {n} element(s)")
+    for e in plan["errors"]:
+        print(f"  REFUSED: {e}")
+    for w in plan["warnings"]:
+        print(f"  WARN   {w}")
+    for key, row in plan["rows"].items():
+        print(f"  lineage {key} → {row['to']} (replaced)")
+    for r in plan["lineage_retargeted"]:
+        print(f"  retarget lineage {r['key']}: {r['old_target']} → {r['new_target']} "
+              f"({r['old_reason']} → replaced)")
+    for fid, keys in plan["sources_pruned"].items():
+        print(f"  sources leave {fid}: {', '.join(keys)}")
+    for r in plan["review"]:
+        items = r["items"]
+        first = items[0] if isinstance(items[0], str) else json.dumps(items[0],
+                                                                      ensure_ascii=False)
+        print(f"  review {r['claim']}: {r['kind']} ({len(items)}): {first[:140]}")
+    print(f"  notes that only locate a quote, not listed: {plan['location_only']}")
+
+
 def _print_fold(plan: dict, apply: bool) -> None:
     mode = "APPLYING" if apply else "DRY RUN"
     print(f"[{mode}] migrate-ranged {plan['fact']} {plan['predicate']}")
@@ -1075,6 +1163,9 @@ def _cmd_project(argv: Sequence[str]) -> int:
     else:
         for hop in r.hops:
             print(f"via {hop}")
+        if r.replaced:
+            print(f"replaced: {r.replaced} is retired; what follows is {r.claim_id}, "
+                  "a different claim (§12)")
         if r.projection is not None:
             p = r.projection
             print(f"{r.claim_id} @{r.selection} → revision {p.revision} "
@@ -1403,6 +1494,7 @@ def main(argv: Sequence[str] | None = None) -> int:
         "supersede": _cmd_supersede,
         "merge": _cmd_merge,
         "move-claim": _cmd_move_claim,
+        "replace-claim": _cmd_replace_claim,
         "remap-el": _cmd_remap_el,
         "project": _cmd_project,
         "migrate-ranged": _cmd_migrate_ranged,

@@ -629,6 +629,10 @@ def plan_fold(ledger_root: Path, fact_id: str, predicate: str,
     raw = json.loads(lineage_path.read_text(encoding="utf-8")) if lineage_path.is_file() else {}
     raw.update({k: {rk: r[rk] for rk in _ROW_KEYS_ORDER if rk in r}
                 for k, r in plan["rows"].items()})
+    # v47.2 (§4.1): a `replaced` row whose claim now folds follows it, and stays `replaced`
+    for k, r in raw.items():
+        if isinstance(r, dict) and r.get("reason") == "replaced" and r.get("to") in retired:
+            raw[k] = {"to": survivor_id, "reason": "replaced"}
     plan["_writes"] = {rel_fact: _dump(new_fact),
                        "facts/LINEAGE.json": json.dumps(raw, indent=1, ensure_ascii=False)
                        + "\n"}

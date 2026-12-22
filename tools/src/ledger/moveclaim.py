@@ -33,7 +33,7 @@ from ledger.corpora import CorpusJoin
 from ledger.merge import MergeError, _dump, apply_merge, write_all
 from ledger.model import (
     CLAIM_ID_RE,
-    CLAIM_LINEAGE_REASONS,
+    MOVE_REASONS,
     SLUG_RE,
     is_redirect,
     load_claim_lineage_rows,
@@ -63,9 +63,10 @@ def plan_move(ledger_root: Path, claim_id: str, to: str, reason: str) -> dict:
         plan["_writes"], plan["_originals"] = {}, {}
         return plan
 
-    if reason not in CLAIM_LINEAGE_REASONS:
-        return refuse(f"reason {reason!r} is not a claim-grain reason "
-                      f"{sorted(CLAIM_LINEAGE_REASONS)}")
+    if reason not in MOVE_REASONS:
+        return refuse(f"reason {reason!r} is not a move's {sorted(MOVE_REASONS)} — a "
+                      "`ranged` row is migrate-ranged's to write, a `replaced` row "
+                      "replace-claim's (§4.1)")
     m = CLAIM_ID_RE.match(claim_id)
     if not m:
         return refuse(f"{claim_id!r} is not a claim id `{{file-id}}:{{short}}`")
@@ -101,6 +102,11 @@ def plan_move(ledger_root: Path, claim_id: str, to: str, reason: str) -> dict:
             return refuse(f"{to!r} is already a living claim")
         if to in claim_rows:
             return refuse(f"{to!r} is a retired claim id (facts/LINEAGE.json) — occupied")
+
+    elif stranded := sorted(k for k, r in claim_rows.items() if r.get("to") == claim_id
+                            and r.get("reason") == "replaced"):
+        return refuse(f"{claim_id!r} stands in for {', '.join(stranded)}, and a `replaced` "
+                      "row never names a bare fact (§4.1)")
 
     # ------------------------------------------------------------ the claim itself
     src["claims"] = [c for c in src.get("claims") or [] if c is not claim]
