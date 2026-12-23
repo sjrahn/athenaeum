@@ -188,8 +188,8 @@ def plan_move(ledger_root: Path, claim_id: str, to: str, reason: str) -> dict:
     # --------------------------------------------------------------- lineage
     for key, row in list(claim_rows.items()):
         if claim_id in (old := row_targets(row)):
-            claim_rows[key] = {"to": as_to(to if t == claim_id else t for t in old),
-                               "reason": row.get("reason")}
+            # a `ranged` row keeps its remap
+            claim_rows[key] = {**row, "to": as_to(to if t == claim_id else t for t in old)}
             plan["lineage_retargeted"].append({"key": key, "old_target": claim_id,
                                                "new_target": to})
     claim_rows[claim_id] = {"to": to, "reason": reason}

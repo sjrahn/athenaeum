@@ -441,7 +441,7 @@ def plan_merge(ledger_root: Path, join: CorpusJoin | None, loser: str, survivor:
         old = row_targets(row)
         new = [survivor if t == loser else claim_rename_map.get(t, t) for t in old]
         if new != old:
-            claim_rows[key] = {"to": as_to(new), "reason": row.get("reason")}
+            claim_rows[key] = {**row, "to": as_to(new)}  # a `ranged` row keeps its remap
             plan["lineage_retargeted"].extend(
                 {"key": key, "old_target": o, "new_target": n}
                 for o, n in zip(old, new, strict=True) if o != n)

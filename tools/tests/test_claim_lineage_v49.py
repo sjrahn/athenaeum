@@ -25,6 +25,7 @@ from ledger.model import (
     resolve_claim_ref,
 )
 from ledger.moveclaim import MoveError, apply_move, apply_moves, plan_move, preview_moves
+from ledger.ranged import load_reference_context, resolve_reference
 from ledger.worklist import worklist
 
 H1 = "a" * 64
@@ -204,6 +205,51 @@ _CHAIN = [
     # planned against the ledger the first move left: this claim exists only after it
     ("safeway-2026-03-04:card-charge", "visa-ledger:charge-0305", "rekeyed"),
 ]
+
+
+RANGED_ROW = {"to": "visa-ledger:rules", "reason": "ranged", "elements": {"0": 2, "1": 0},
+              "projection": "v2-1", "qualifier": "2.1"}
+
+
+def _with_ranged_row(ledger: Path) -> None:
+    """A version-split claim already folded into `visa-ledger:rules`: the row alone knows
+    that the retired claim's #0 is the survivor's #2."""
+    fact = _read(ledger, "account-ledger", "visa-ledger")
+    fact["claims"].append(_claim("visa-ledger", "rules", value=["x", "y", "z"]))
+    _fact(ledger, "account-ledger", fact)
+    _rows(ledger, {"visa-ledger:rules-v2-1": RANGED_ROW})
+
+
+def _lands_on(ledger: Path) -> tuple[str | None, int | None]:
+    by_id, rows, lineage, ranged_field = load_reference_context(ledger)
+    r = resolve_reference("ledger://visa-ledger:rules-v2-1#0", by_id, rows, lineage,
+                          ranged_field)
+    return r.claim_id, r.element
+
+
+def test_a_move_retargets_a_ranged_row_with_its_remap(ledger):
+    """An absent `elements` map means identity (§4.1): a retarget that drops the map sends
+    an old `#0` to an unrelated element, with no error anywhere."""
+    _with_ranged_row(ledger)
+    assert _lands_on(ledger) == ("visa-ledger:rules", 2)
+    plan = plan_move(ledger, "visa-ledger:rules", "safeway-2026-03-04:rules", "rekeyed")
+    assert plan["errors"] == []
+    apply_move(ledger, plan)
+    assert load_claim_lineage_rows(ledger)["visa-ledger:rules-v2-1"] == {
+        **RANGED_ROW, "to": "safeway-2026-03-04:rules"}
+    assert _lands_on(ledger) == ("safeway-2026-03-04:rules", 2)
+
+
+def test_a_merge_retargets_a_ranged_row_with_its_remap(ledger):
+    _with_ranged_row(ledger)
+    _fact(ledger, "account-ledger", {"id": "visa-main", "type": "account-ledger",
+                                     "name": "Visa main", "claims": []})
+    plan = plan_merge(ledger, None, "visa-ledger", "visa-main")
+    assert plan["errors"] == []
+    apply_merge(ledger, plan)
+    assert load_claim_lineage_rows(ledger)["visa-ledger:rules-v2-1"] == {
+        **RANGED_ROW, "to": "visa-main:rules"}
+    assert _lands_on(ledger) == ("visa-main:rules", 2)
 
 
 def _snapshot(root: Path) -> dict[str, str]:
